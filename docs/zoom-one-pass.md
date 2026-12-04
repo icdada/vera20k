@@ -10,8 +10,10 @@ Zooming only changes the camera's scale (`zoom` = wheel zoom times the
 Options scale); it is continuous, not a set of tiers. Nothing is drawn at
 native pixels and then magnified, and nothing is drawn twice. The UI
 (sidebar, text, health strips, dialogs) is a layer of its own drawn over
-the battlefield at its own scale. At zoom 1 with retail data the frame is
-the original's, pixel for pixel.
+the battlefield at its own scale; zoomed in, health strips grow with the
+battlefield, a unit's by whole steps (`ui_overlays::unit_strip_pixel_zoom`)
+so its one-pixel border and pips stay even. At zoom 1 with retail data the
+frame is the original's, pixel for pixel.
 
 Phases:
 
@@ -153,11 +155,12 @@ world camera's zoom is not 1 (which today's magnified world pass never is).
   `one_pass_zoom::active(z, window_copy, hd_art_on)` leaves
   `world_zoom_pass` `None` and skips `set_native_world_resolution`: the world
   camera keeps the frame's size and zoom `z`. With no world pass every world
-  draw already takes the frame-sized `depth_view`, the frame's tactical rect
-  as its scissor and the composition as its target; the composite, the HD art
-  and `picture_zoom`'s redraw (`prepare` clears without a world pass) do not
-  run. The same frame calls `SpriteAtlas::bind_one_pass_hd(.., one_pass)`
-  right after `begin_model_frame`.
+  draw already takes the frame-sized depth (`DepthTarget::view`), the frame's
+  tactical rect as its scissor and the composition as its target; the
+  composite, the HD art and `picture_zoom`'s redraw (`prepare` clears without
+  a world pass) do not run. The same frame calls
+  `SpriteAtlas::bind_one_pass_hd(.., one_pass)` right after
+  `begin_model_frame`.
 - `tactical_world_view` without a world pass divides the frame's
   battlefield by the zoom (`world_pixels`, the `WorldZoomPass::world_clip`
   rounding), so object admission, Z seeds and the action/rally stores keep
@@ -398,7 +401,7 @@ Left:
   `picture_hd_pages`, so `bind_one_pass_hd` leaves its binding alone.
   `PictureHdPage::from_views` and `SpriteAtlas::set_picture_hd_page` have no
   caller left (owned by the picture pages' change).
-- **Posed voxels** (`unit_pose_cache`, `vxl_raster::set_hd_poses`) keep their
+- **Posed voxels** (`unit_pose_cache`, its `HdSwitches::poses`) keep their
   2x CPU raster. The same approach would fit them: the GPU voxel raster
   (`voxel_gpu`) already draws posed images every frame onto frame pages;
   drawing them at `ceil(zoom)` into an index page bound at group 1

@@ -44,7 +44,8 @@
 //! under `[VeraWasm] MapUI=full` may.
 //!
 //! Residuals: the templates draw over the battlefield after its objects, not
-//! at each object's depth; zoom keeps their pixel size, as the health bar's.
+//! at each object's depth; zoom keeps their pixel size, while a unit's health
+//! bar grows by whole steps when zoomed in (twice its pixels at 200%).
 
 use vera20k_gui::status::{
     Amount, ArtId, Band, Condition, Element, ObjectView, SourceId, StatusTemplate, World,
@@ -83,8 +84,6 @@ pub(crate) enum StatusOrigin {
 }
 
 impl StatusOrigin {
-    const ALL: [Self; 4] = [Self::ModModule, Self::MapModule, Self::ModIni, Self::MapIni];
-
     fn gui(self) -> Origin {
         Origin::External(self as u16)
     }

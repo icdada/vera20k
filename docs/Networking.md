@@ -206,8 +206,8 @@ and any other names its archive, such as `expandmd01.mix`, as holding other rule
 (`VERA:QuickMatchEditedFiles`). Neither is looked for with a mod, RA2 Mode, other INI
 roots or the Ares reader, whose hashes are not the original game's anyway. Terrain files
 in the game folder do not count: Quick Match's matches read the original terrain (above). Personal
-rules, Terrain Deformation, the Superweapon Limit and the Building Production Queue
-need nothing: Quick Match's room has no
+rules, Terrain Deformation, the Superweapon Limit, the Building Production Queue and
+Original AI need nothing: Quick Match's room has no
 [room rules](#room-rules), so its match plays without them. A difference none of
 these catches still meets the guest's admission: after `WOL:MatchErrorJoiningGame` its
 status page says the games differ (`VERA:MatchStartMismatch`), the log records both
@@ -627,6 +627,23 @@ Messages,
 replays and saves are as above. These rules live in the relay alone: games of
 any version play under a relay with either set, and rolling the relay back
 brings back the earlier rules for matches it starts.
+
+Slowing has limits, so the relay also tells everyone who still cannot keep up. A
+player whose game has lagged for 10 seconds (each report catching up or behind)
+and then reports it is behind is named in every player's status until their
+game has reported keeping up for 5 seconds (relay README "Behind"). The others
+read "<name> can't keep up with the match." and later "<name> has caught up.";
+that player reads "Your computer can't keep up with the match." and "Your
+computer has caught up." A player who only catches up, as after a hitch, is not
+named, and one who goes silent or leaves meanwhile has not caught up. A
+minimized, covered or rejoining game reports keeping up, so after 5 seconds of
+it the others read that its player caught up; a game rejoining or leaving shows
+its own player neither line. Watchers read neither. Pace
+reports from released games (0.4.0 and later) count, so a slow player on a
+released game is named to the others; a released game ignores the names, and an
+older relay names nobody. In a match spread over several relays, each relay
+names its own players and tells the others; players homed on an older relay are
+never named. Rolling the relay back stops the lines; it changes no match.
 
 The lobby enables continuous pacing only after every participating relay and
 every admitted game build support bit 2. An older game rejects the grant with
@@ -1085,7 +1102,10 @@ are (`MatchSession::network_personal_rules`). A launcher's network game
 (`tools/spawn`) has no host to share them, so each player plays their own, which its
 `ExpectedRulesDigest` compares, and the start barrier compares again; it plays
 without the Building Production Queue, which its probe leaves out too, so a player's
-Options page cannot keep a launch from starting. The probe also reports the digest in
+Options page cannot keep a launch from starting. The Options page's Original AI is
+no room rule: `HostRules` has none, so every network room and launcher network match
+plays [VERA AI](vera-ai.md), and nothing new travels between games, lobby and relay. The
+probe also reports the digest in
 [parts](spawn.md#rules-parts), which only explain a difference; a launch the digest
 refuses names this game's parts in its result. The parts include the effective VERA.INI
 settings, including `WasmBudget`, so a launcher can identify and sync differences. Older

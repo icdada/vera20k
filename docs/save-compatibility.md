@@ -113,6 +113,19 @@ The sparse building-facts writer's layout `0xE0334F41` nests the six
 structure-only building facts at the same positional bytes, so every older
 writer's saves convert with no field edits and the six facts keep their order.
 
+The `384dc4046` writer's layout `0xB3B99F82` nests the world's MapClass
+fields, the zone grid through the smudges, in one `WorldMap` at the same
+positional bytes, so every older writer's saves convert with no field edits.
+
+The `272bc4f52` writer's layout `0xD7451610` adds the extra concurrent
+Lightning Storms (`LightningStorm::more`,
+[concurrent storms](lightning-storm-concurrency.md)). Every older save converts
+with none, as those games played one storm.
+
+The `96902ab33` writer's layout `0xE1C54EBA` adds the AI each House plays
+(`HouseState::ai_profile`, [VERA AI](vera-ai.md)). Every older save converts
+with every House on Original AI, as those games played.
+
 Run the menu and compatibility tests with this command.
 
 ```sh

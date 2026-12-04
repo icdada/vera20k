@@ -55,6 +55,7 @@ Thumbs.db
 !/docs/scale-benchmark.md
 !/docs/ares.md
 !/docs/android.md
+!/docs/ai-mass-team-phase.md
 !/docs/ares-side-defaults.md
 !/docs/ares-country-presentation.md
 !/docs/ares-country-paradrop.md
@@ -132,11 +133,13 @@ Thumbs.db
 !/docs/ra2-mode.md
 !/docs/jumpjet-smooth-facing.md
 !/docs/ai-nearest-enemy.md
+!/docs/vera-ai.md
 !/docs/jumpjet-land-nearby.md
 !/docs/formation-line.md
 !/docs/ferry.md
 !/docs/guard-zone.md
 !/docs/auto-repair.md
+!/docs/campaign-game-speed.md
 !/docs/autosave.md
 !/docs/level-bridge-decks.md
 !/docs/minimap-beacons.md
@@ -225,3 +228,4 @@ tools/vendor-eval/
 /android/local.properties
 /android/**/build/
 /android/app/src/main/jniLibs/
+!/docs/lightning-storm-concurrency.md
