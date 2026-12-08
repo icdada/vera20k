@@ -61,7 +61,7 @@ pub(super) fn record_replay_diagnostic(
         })
         .collect();
     let retained_path_inputs = serde_json::json!({
-        "navigation_present":sim.zone_grid.is_some(),
+        "navigation_present":sim.map.zone_grid.is_some(),
         "houses":sim.houses.iter().map(|(owner,house)| serde_json::json!({
             "owner":sim.resolve(*owner),
             "spatial_grid_all_zero":house.spatial_threat_values().iter().all(|&value|value==0),
@@ -69,7 +69,7 @@ pub(super) fn record_replay_diagnostic(
         "actors":actors.iter().map(|actor| serde_json::json!({
             "id":actor.stable_id(),
             "coefficient_bits":actor.navigation.path_threat_coefficient().bits(),
-            "cached_contribution":actor.cached_spatial_threat(),
+            "cached_contribution":sim.substrate.entities.cached_spatial_threat(actor.stable_id()),
             "team_override":sim.team_script_vm.member_avoids_threats(actor.stable_id()),
         })).collect::<Vec<_>>(),
         "team_count":sim.team_script_vm.teams_in_order().count(),
@@ -98,7 +98,7 @@ pub(super) fn record_replay_diagnostic(
         // owners around that death without inventing or draining any state.
         "lifecycle_hash_attribution":{
             "raw_occupation":format!("{:?}",sim.substrate.raw_cell_occupation),
-            "shared_dummy":format!("{:?}",effective_shared_cell_dummy(sim.resolved_terrain.as_ref(), &sim.shared_cell_dummy).snapshot()),
+            "shared_dummy":format!("{:?}",effective_shared_cell_dummy(sim.map.resolved_terrain.as_ref(), &sim.map.shared_cell_dummy).snapshot()),
             "shared_dummy_raw_occupation":sim.substrate.raw_cell_occupation.dummy_for_hash(),
             "houses":sim.houses.iter().map(|(owner,house)|serde_json::json!({
                 "owner":sim.resolve(*owner),"retained":house,
@@ -153,10 +153,11 @@ pub(super) fn print_replay_summary(name: &str, sim: &Simulation) {
         .into_iter()
         .map(|id| {
             let e = sim.substrate.entities.get(id).unwrap();
+            let scan = sim.substrate.entities.passive_scan(id).unwrap();
             serde_json::json!({"id":id,"type":sim.resolve(e.type_ref()),
             "health":e.health.current(),"position":e.position,"mission":e.mission,
             "target":e.attack_target,"nav":e.navigation.nav_com(),
-            "passive_timer":e.passive_scan.timer(),"last_scan":e.passive_scan.last_scan_frame(),
+            "passive_timer":scan.timer(),"last_scan":scan.last_scan_frame(),
             "rearm":e.seldom.rearm_timer.timer()})
         })
         .collect();
@@ -261,7 +262,7 @@ fn seed_scenario(sim: &mut Simulation, rules: &RuleSet, overlays: &OverlayTypeRe
     // placing objects: Unlimbo's Unit `Can_Enter_Cell` reads both, and the
     // harvester's ore scan (`FootClass::Is_Cell_Harvestable @ 0x004DCE80`)
     // admits only playfield cells of LandType 5.
-    *sim.resolved_terrain = Some(crate::map::resolved_terrain::test_flat_ground_grid(
+    sim.map.resolved_terrain = Some(crate::map::resolved_terrain::test_flat_ground_grid(
         HARNESS_CELL_SIDE,
     ));
     install_playfield_from_map_header(
@@ -280,9 +281,9 @@ fn seed_scenario(sim: &mut Simulation, rules: &RuleSet, overlays: &OverlayTypeRe
             local_height: 56,
         },
     );
-    *sim.bridge_state = Some(
+    sim.map.bridge_state = Some(
         crate::sim::bridge_state::BridgeRuntimeState::from_resolved_terrain_with_map_size(
-            sim.resolved_terrain.as_ref().unwrap(),
+            sim.map.resolved_terrain.as_ref().unwrap(),
             true,
             rules.bridge_rules.strength,
             (i32::from(HARNESS_MAP_SIZE), i32::from(HARNESS_MAP_SIZE)),
@@ -333,7 +334,7 @@ fn seed_scenario(sim: &mut Simulation, rules: &RuleSet, overlays: &OverlayTypeRe
     // Seed the native CellClass overlay authority near the harvester.
     let tib01 = overlays.id_for_name("TIB01").expect("harness TIB01");
     let mut overlay_grid = OverlayGrid::new(HARNESS_CELL_SIDE, HARNESS_CELL_SIDE);
-    let terrain = sim.resolved_terrain.as_mut().expect("installed above");
+    let terrain = sim.map.resolved_terrain.as_mut().expect("installed above");
     for (rx, ry) in [(12, 13), (13, 13), (12, 14), (13, 14)] {
         let (rx, ry) = (rx + HARNESS_COORD_SHIFT, ry + HARNESS_COORD_SHIFT);
         overlay_grid.place_overlay(rx, ry, tib01, 11);
@@ -341,19 +342,19 @@ fn seed_scenario(sim: &mut Simulation, rules: &RuleSet, overlays: &OverlayTypeRe
         overlay_grid.recalculate_runtime_cell(terrain, overlays, (rx, ry));
     }
     overlay_grid.take_dirty_cells();
-    *sim.overlay_grid = Some(overlay_grid);
+    sim.map.overlay_grid = Some(overlay_grid);
     // Live Foot reachability consumes the same map authorities as a map load.
     // The old ore-query copy silently skipped zones in this direct-spawn scene.
     // This harness passes its PathGrid into each frame; retain that owner
     // rather than installing a second grid while completing the zone fixture.
     let path = PathGrid::new(HARNESS_CELL_SIDE, HARNESS_CELL_SIDE);
-    *sim.zone_grid = Some(
+    sim.map.zone_grid = Some(
         crate::sim::pathfinding::zone_map::ZoneGrid::build_with_native_map_context(
             &path,
-            sim.resolved_terrain.as_ref().unwrap(),
+            sim.map.resolved_terrain.as_ref().unwrap(),
             &[],
             map_size_diamond(sim.playfield_bounds(), sim.playfield_size_height()),
-            *sim.playfield_bounds,
+            sim.playfield_bounds,
         )
         .into(),
     );
@@ -478,15 +479,15 @@ fn fresh_drive_turn_publishes_on_request_frame_and_restores_before_admission() {
             sim.playfield_bounds(),
             &sim.substrate.entities,
             &sim.interner,
-            &mut sim.zone_grid,
-            &mut sim.path_grid,
-            &mut sim.structure_navigation_cells,
-            sim.resolved_terrain.as_ref(),
-            sim.bridge_state.as_ref(),
-            sim.overlay_grid.as_ref(),
+            &mut sim.map.zone_grid,
+            &mut sim.map.path_grid,
+            &mut sim.map.structure_navigation_cells,
+            sim.map.resolved_terrain.as_ref(),
+            sim.map.bridge_state.as_ref(),
+            sim.map.overlay_grid.as_ref(),
             &rules
         ));
-        let grid = (*path_grid_snapshot(&sim.path_grid).unwrap()).clone();
+        let grid = (*path_grid_snapshot(&sim.map.path_grid).unwrap()).clone();
         sim.spawn_from_map(
             &[unit("Americans", "MTNK", 40, 5, EntityCategory::Unit)],
             Some(&rules),
@@ -550,7 +551,7 @@ fn fresh_drive_turn_publishes_on_request_frame_and_restores_before_admission() {
         // (ClearScene6370B0, TechnoLoad70BF79), retaining process streams.
         // Equalize those load effects before comparing the movement state
         // and its continued full-world hashes.
-        *sim.scenario_rng = crate::sim::rng::SimRng::new(0);
+        sim.scenario_rng = crate::sim::rng::SimRng::new(0);
         reset_planning_after_player_load(&mut sim.planning);
         let bytes = crate::sim::snapshot::GameSnapshot::save(&sim, 1, 0, "Fresh turn", 0);
         let mut restored = crate::sim::snapshot::GameSnapshot::load(&bytes)
@@ -561,13 +562,14 @@ fn fresh_drive_turn_publishes_on_request_frame_and_restores_before_admission() {
             &mut restored.session,
             &mut restored.main_rng,
             &mut restored.mapgen_rng,
-            &mut restored.resolved_terrain,
-            &mut restored.shared_cell_dummy,
+            &mut restored.map.resolved_terrain,
+            &mut restored.map.shared_cell_dummy,
             crate::sim::world::SnapshotProcessState::Live(&sim),
         );
         restored.restore_after_snapshot_load().unwrap();
         assert!(
             restored
+                .map
                 .zone_grid
                 .as_ref()
                 .unwrap()
@@ -578,29 +580,30 @@ fn fresh_drive_turn_publishes_on_request_frame_and_restores_before_admission() {
         rebuild_caches_after_load(
             &mut restored.interner,
             &restored.terrain_objects,
-            &mut restored.resolved_terrain,
-            &restored.shared_cell_dummy,
+            &mut restored.map.resolved_terrain,
+            &restored.map.shared_cell_dummy,
             &mut restored.bridge_explosions,
             &mut restored.metallic_debris,
             &mut restored.terrain_speed_config,
-            sim.resolved_terrain.as_ref().unwrap().clone(),
-            (*sim.terrain_speed_config).clone(),
+            sim.map.resolved_terrain.as_ref().unwrap().clone(),
+            sim.terrain_speed_config.clone(),
             &rules,
         );
         assert!(rebuild_dynamic_navigation(
             restored.playfield_bounds(),
             &restored.substrate.entities,
             &restored.interner,
-            &mut restored.zone_grid,
-            &mut restored.path_grid,
-            &mut restored.structure_navigation_cells,
-            restored.resolved_terrain.as_ref(),
-            restored.bridge_state.as_ref(),
-            restored.overlay_grid.as_ref(),
+            &mut restored.map.zone_grid,
+            &mut restored.map.path_grid,
+            &mut restored.map.structure_navigation_cells,
+            restored.map.resolved_terrain.as_ref(),
+            restored.map.bridge_state.as_ref(),
+            restored.map.overlay_grid.as_ref(),
             &rules
         ));
         assert!(
             !restored
+                .map
                 .zone_grid
                 .as_ref()
                 .unwrap()

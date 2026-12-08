@@ -53,6 +53,7 @@ use crate::sim::world::ObjectSubstrate;
 use crate::sim::world::ScanBatch;
 use crate::sim::world::Simulation;
 use crate::sim::world::TypeTechLevels;
+use crate::sim::world::WorldMap;
 use crate::sim::world::display_layers::DisplayLayers;
 use crate::sim::world::planning::PlanningState;
 use crate::sim::world::planning::planning_has_remaining_nodes;
@@ -336,10 +337,11 @@ pub(super) fn passive_acquire_step(
     rules: &RuleSet,
     ctx: &mut ObjectAiCtx<'_>,
 ) {
-    let Some(entity) = sim.substrate.entities.get(id) else {
+    let Some((slot, entity)) = sim.substrate.entities.get_in_hot_slot(id) else {
         return;
     };
-    match targeting_slot(entity, sim.session.binary_frame()) {
+    let passive_scan = sim.substrate.entities.passive_scan_at(slot);
+    match targeting_slot(entity, passive_scan, sim.session.binary_frame()) {
         TargetingSlot::Skip => {}
         TargetingSlot::ArrivalHandler => sim.foot_arrival_target_handler(id, rules, ctx),
         TargetingSlot::PassiveAcquire => {
@@ -362,9 +364,10 @@ pub(super) enum TargetingSlot {
 /// `now` ([`passive_acquire_step`]).
 pub(super) fn targeting_slot(
     entity: &crate::sim::game_entity::GameEntity,
+    passive_scan: PassiveScan,
     now: u32,
 ) -> TargetingSlot {
-    if !entity.passive_scan.timer().due(now) {
+    if !passive_scan.timer().due(now) {
         return TargetingSlot::Skip;
     }
     targeting_slot_when_due(entity)
@@ -393,6 +396,7 @@ fn targeting_slot_when_due(entity: &crate::sim::game_entity::GameEntity) -> Targ
 pub(in crate::sim::world) fn passive_block_acts(
     occupancy: &OccupancyGrid,
     entities: &EntityStore,
+    bombs: &crate::sim::bomb::BombList,
     voxel_anims: &VoxelAnimStore,
     interner: &StringInterner,
     terrain_objects: &TerrainObjectStore,
@@ -418,6 +422,7 @@ pub(in crate::sim::world) fn passive_block_acts(
         TargetingSlot::PassiveAcquire => passive_acquire_gate(
             occupancy,
             entities,
+            bombs,
             voxel_anims,
             interner,
             terrain_objects,
@@ -462,6 +467,7 @@ pub(crate) fn passive_target_acquire(
     if !passive_acquire_gate(
         &sim.substrate.occupancy,
         &sim.substrate.entities,
+        &sim.bombs,
         &sim.substrate.voxel_anims,
         &sim.interner,
         &sim.terrain_objects,
@@ -471,8 +477,8 @@ pub(crate) fn passive_target_acquire(
         &sim.active_wave_links,
         &sim.team_script_vm,
         &sim.houses,
-        sim.resolved_terrain.as_ref(),
-        sim.overlay_grid.as_ref(),
+        sim.map.resolved_terrain.as_ref(),
+        sim.map.overlay_grid.as_ref(),
         &sim.power_states,
         &sim.planning,
         id,
@@ -482,19 +488,154 @@ pub(crate) fn passive_target_acquire(
         return false;
     }
     let now = sim.session.binary_frame();
-    let Some(entity) = sim.substrate.entities.get_mut(id) else {
+    let Some(before) = sim
+        .substrate
+        .entities
+        .get(id)
+        .map(|entity| entity.attack_target.target())
+    else {
         return false;
     };
-    entity.passive_scan.stamp_scan(now);
-    let before = entity.attack_target.target();
-    let held = scan(sim, id, rules, ScanMission::Guard, ctx, None);
-    if let Some(entity) = sim.substrate.entities.get_mut(id)
-        && held
-        && entity.attack_target.target() != before
+    if let Some(scan) = sim.substrate.entities.passive_scan_mut(id) {
+        scan.stamp_scan(now);
+    }
+    let (mask, scan_coord) = PASSIVE_SCAN;
+    let held = scan(sim, id, rules, mask, ctx, scan_coord);
+    if held
+        && sim
+            .substrate
+            .entities
+            .get(id)
+            .is_some_and(|entity| entity.attack_target.target() != before)
+        && let Some(scan) = sim.substrate.entities.passive_scan_mut(id)
     {
-        entity.passive_scan.mark_acquired();
+        scan.mark_acquired();
     }
     held
+}
+
+/// The passive block's scan (`TechnoClass::Retaliate_And_Scan @ 0x00709820`,
+/// from Passive_Target_Acquire): the Guard mask around the object's own
+/// coordinate. The serial block scans with it, the pass answers it side by
+/// side, and Phase 1's plan reads and takes that answer.
+const PASSIVE_SCAN: (ScanMission, Option<[i32; 3]>) = (ScanMission::Guard, None);
+
+/// Whether the passive block that [`passive_block_acts`] says acts for
+/// `entity` only stamps, draws and arms: it runs Passive_Target_Acquire, not
+/// an attack-mover's Arrival_Target_Handler; no target is held, so
+/// Retaliate_And_Scan's drop step has none to drop; no Kratos freeze returns
+/// before the scan; and this pass answered the scan, mask 1 around its own
+/// coordinate, with no pick. No answer is made for a `DistributedFire=` type,
+/// whose empty scan still hands off to DistributeFire. The commit takes the
+/// answer ([`PassiveScanWorld::take`]) and makes the writes
+/// ([`commit_empty_passive_scan`]); `world::parallel_ai` plans them.
+pub(in crate::sim::world) fn passive_scan_finds_nothing(
+    entity: &crate::sim::game_entity::GameEntity,
+    scan_batch: Option<&ScanBatch>,
+    rules: &RuleSet,
+) -> bool {
+    !rules.kratos()
+        && !entity.seldom.mega_mission.is_attack_move()
+        && entity.attack_target.target().is_none()
+        && super::scan_batch::turn_scan_finds_nothing(
+            scan_batch,
+            entity.stable_id(),
+            PASSIVE_SCAN.0,
+            PASSIVE_SCAN.1,
+        )
+}
+
+/// What a planned passive scan's commit asks the block's gate and checks its
+/// answer against: the world [`passive_block_acts`] and [`take_batched_scan`]
+/// read, but for the entity store and the bombs the commit holds.
+pub(in crate::sim::world) struct PassiveScanWorld<'a> {
+    pub(in crate::sim::world) occupancy: &'a OccupancyGrid,
+    pub(in crate::sim::world) voxel_anims: &'a VoxelAnimStore,
+    pub(in crate::sim::world) interner: &'a StringInterner,
+    pub(in crate::sim::world) terrain_objects: &'a TerrainObjectStore,
+    pub(in crate::sim::world) session: &'a ScenarioSession,
+    pub(in crate::sim::world) fog: &'a FogState,
+    pub(in crate::sim::world) alliances: &'a HouseAlliances,
+    pub(in crate::sim::world) active_wave_links: &'a ActiveWaveLinks,
+    pub(in crate::sim::world) teams: &'a TeamScriptVm,
+    pub(in crate::sim::world) houses: &'a Houses,
+    pub(in crate::sim::world) scan_batch: &'a mut Option<ScanBatch>,
+    pub(in crate::sim::world) terrain: Option<&'a ResolvedTerrainGrid>,
+    pub(in crate::sim::world) overlays: Option<&'a crate::sim::overlay_grid::OverlayGrid>,
+    pub(in crate::sim::world) power_states: &'a PowerStates,
+    pub(in crate::sim::world) planning: &'a PlanningState,
+}
+
+impl PassiveScanWorld<'_> {
+    /// Take `id`'s answer to its passive block's scan as the block's
+    /// Greatest_Threat would ([`take_batched_scan`]); `None` when it no
+    /// longer holds. The answer is taken either way, so a full visit after
+    /// `None` scans live, as the block would have.
+    pub(in crate::sim::world) fn take(
+        &mut self,
+        entities: &EntityStore,
+        bombs: &crate::sim::bomb::BombList,
+        rules: &RuleSet,
+        id: u64,
+    ) -> Option<crate::sim::combat::greatest_threat::ThreatScanOutcome> {
+        take_batched_scan(
+            self.occupancy,
+            entities,
+            bombs,
+            self.voxel_anims,
+            self.interner,
+            self.terrain_objects,
+            self.session,
+            self.fog,
+            self.alliances,
+            self.active_wave_links,
+            self.teams,
+            self.houses,
+            self.scan_batch,
+            self.terrain,
+            self.overlays,
+            self.power_states,
+            ScanCall::Turn,
+            rules,
+            id,
+            PASSIVE_SCAN.0,
+            PASSIVE_SCAN.1,
+        )
+    }
+}
+
+/// The passive block's writes when its scan's taken answer picked nothing
+/// ([`passive_scan_finds_nothing`]), drawing from `scenario_rng`, the
+/// object's turn stream: Passive_Target_Acquire's and Retaliate_And_Scan's
+/// stamp of `+0x4FC`, the RandomRanged(0, 2) and the targeting timer
+/// {Frame, delay + draw}, the delay by the committed mission
+/// ([`retaliate_and_scan`]), then the scan's writes to its scanner
+/// ([`Simulation::commit_threat_scan`]: Foot `+0x688`'s clear). Nothing is
+/// assigned or debited, and `+0x50C` stays as it is.
+pub(in crate::sim::world) fn commit_empty_passive_scan(
+    entities: &mut EntityStore,
+    scenario_rng: &mut SimRng,
+    outcome: crate::sim::combat::greatest_threat::ThreatScanOutcome,
+    frame: u32,
+    rules: &RuleSet,
+    id: u64,
+) {
+    let area_guard = entities
+        .get(id)
+        .is_some_and(|entity| entity.mission.current().raw() == AREA_GUARD_MISSION);
+    let draw = scenario_rng.next_range_i32_inclusive(0, 2);
+    let general = &rules.general;
+    let delay = if area_guard {
+        general.guard_area_targeting_delay
+    } else {
+        general.normal_targeting_delay
+    };
+    if let Some(scan) = entities.passive_scan_mut(id) {
+        scan.stamp_scan(frame);
+        scan.arm_timer(frame, delay.wrapping_add(draw) as u32);
+    }
+    let found = Simulation::commit_threat_scan(scenario_rng, entities, id, outcome);
+    debug_assert!(found.is_none(), "a planned passive scan finds nothing");
 }
 
 /// `TechnoClass::PassiveAcquireGate @ 0x00709290`, in native order:
@@ -518,6 +659,7 @@ pub(crate) fn passive_target_acquire(
 pub(super) fn passive_acquire_gate(
     occupancy: &OccupancyGrid,
     entities: &EntityStore,
+    bombs: &crate::sim::bomb::BombList,
     voxel_anims: &VoxelAnimStore,
     interner: &StringInterner,
     terrain_objects: &TerrainObjectStore,
@@ -574,6 +716,7 @@ pub(super) fn passive_acquire_gate(
     let area_fire = fire_subject(
         occupancy,
         entities,
+        bombs,
         voxel_anims,
         interner,
         terrain_objects,
@@ -728,6 +871,7 @@ pub(super) fn can_acquire_target(
 fn fire_subject<'a>(
     occupancy: &'a OccupancyGrid,
     entities: &'a EntityStore,
+    bombs: &'a crate::sim::bomb::BombList,
     voxel_anims: &'a VoxelAnimStore,
     interner: &'a StringInterner,
     terrain_objects: &'a TerrainObjectStore,
@@ -749,6 +893,7 @@ fn fire_subject<'a>(
     Some(FireSubject {
         occupancy,
         entities,
+        bombs,
         voxel_anims,
         interner,
         terrain_objects,
@@ -828,6 +973,7 @@ pub(super) fn select_weapon(
 pub(crate) fn can_fire_at(
     occupancy: &OccupancyGrid,
     entities: &EntityStore,
+    bombs: &crate::sim::bomb::BombList,
     voxel_anims: &VoxelAnimStore,
     interner: &StringInterner,
     terrain_objects: &TerrainObjectStore,
@@ -847,6 +993,7 @@ pub(crate) fn can_fire_at(
     fire_subject(
         occupancy,
         entities,
+        bombs,
         voxel_anims,
         interner,
         terrain_objects,
@@ -872,6 +1019,7 @@ pub(crate) fn can_fire_at(
 pub(super) fn fire_error_at(
     occupancy: &OccupancyGrid,
     entities: &EntityStore,
+    bombs: &crate::sim::bomb::BombList,
     voxel_anims: &VoxelAnimStore,
     interner: &StringInterner,
     terrain_objects: &TerrainObjectStore,
@@ -892,6 +1040,7 @@ pub(super) fn fire_error_at(
     fire_subject(
         occupancy,
         entities,
+        bombs,
         voxel_anims,
         interner,
         terrain_objects,
@@ -931,6 +1080,7 @@ impl Simulation {
         selected_weapon_fire_error(
             &self.substrate.occupancy,
             &self.substrate.entities,
+            &self.bombs,
             &self.substrate.voxel_anims,
             &self.interner,
             &self.terrain_objects,
@@ -939,8 +1089,8 @@ impl Simulation {
             &self.house_alliances,
             &self.active_wave_links,
             &self.houses,
-            self.resolved_terrain.as_ref(),
-            self.overlay_grid.as_ref(),
+            self.map.resolved_terrain.as_ref(),
+            self.map.overlay_grid.as_ref(),
             &self.power_states,
             rules,
             id,
@@ -948,6 +1098,80 @@ impl Simulation {
             check_range,
         )
     }
+
+    /// NPATCH (NPExt bug-fix item 92, issue #2952): whether the slot
+    /// SelectWeapon (vt+0x2E4) picks carries a vanilla receiver-side immunity
+    /// the target type holds. GetFireError (`0x006FCB6A` Verses,
+    /// `0x006FC3F4` mind control) tests neither ReceiveDamage's
+    /// `Radiation=`/`ImmuneToRadiation=` gate (`0x701BFE`) nor
+    /// `PsychicDamage=`/`ImmuneToPsionicWeapons=` (`0x701C31`) nor
+    /// `Poison=`/`ImmuneToPoison=` (`0x701C64`), so an unforced action must
+    /// ask this apart. The Psychedelic/ImmuneToPsionics pair is already
+    /// refused by the T26 check and stays out. Only under the switch; a
+    /// forced order and the Infiltrate/C4 arm stay overrides.
+    pub fn selected_warhead_type_immune(&self, rules: &RuleSet, id: u64, target: u64) -> bool {
+        selected_warhead_type_immune(
+            &self.substrate.entities,
+            &self.interner,
+            &self.terrain_objects,
+            &self.house_alliances,
+            &self.map,
+            self.session.binary_frame(),
+            rules,
+            id,
+            target,
+        )
+    }
+}
+
+/// NPATCH (NPExt bug-fix item 92, issue #2952): whether the slot
+/// SelectWeapon (vt+0x2E4) picks carries a vanilla receiver-side immunity
+/// the target type holds. GetFireError (`0x006FCB6A` Verses,
+/// `0x006FC3F4` mind control) tests neither ReceiveDamage's
+/// `Radiation=`/`ImmuneToRadiation=` gate (`0x701BFE`) nor
+/// `PsychicDamage=`/`ImmuneToPsionicWeapons=` (`0x701C31`) nor
+/// `Poison=`/`ImmuneToPoison=` (`0x701C64`), so an unforced action must
+/// ask this apart. The Psychedelic/ImmuneToPsionics pair is already
+/// refused by the T26 check and stays out. Only under the switch; a
+/// forced order and the Infiltrate/C4 arm stay overrides.
+pub fn selected_warhead_type_immune(
+    entities: &EntityStore,
+    interner: &StringInterner,
+    terrain_objects: &TerrainObjectStore,
+    alliances: &HouseAlliances,
+    map: &WorldMap,
+    binary_frame: u32,
+    rules: &RuleSet,
+    id: u64,
+    target: u64,
+) -> bool {
+    if !rules.npatch_fixes() {
+        return false;
+    }
+    let weapon = select_weapon(
+        entities,
+        interner,
+        terrain_objects,
+        alliances,
+        map.resolved_terrain.as_ref(),
+        map.overlay_grid.as_ref(),
+        binary_frame,
+        rules,
+        id,
+        Some(TargetKind::Entity(target)),
+    );
+    let Some(warhead) = weapon_at_index(entities, interner, rules, id, weapon)
+        .and_then(|weapon| rules.weapon_warhead(weapon))
+    else {
+        return false;
+    };
+    let Some(target_type) = entities
+        .get(target)
+        .and_then(|entity| interner.object_type(entity.type_ref(), rules))
+    else {
+        return false;
+    };
+    crate::sim::combat::damage::warhead_type_immunity(warhead, target_type).any()
 }
 
 /// GetFireError (vt+0x3C0, range asked when `check_range`) of the slot
@@ -960,6 +1184,7 @@ impl Simulation {
 pub fn selected_weapon_fire_error(
     occupancy: &OccupancyGrid,
     entities: &EntityStore,
+    bombs: &crate::sim::bomb::BombList,
     voxel_anims: &VoxelAnimStore,
     interner: &StringInterner,
     terrain_objects: &TerrainObjectStore,
@@ -991,6 +1216,7 @@ pub fn selected_weapon_fire_error(
     fire_error_at(
         occupancy,
         entities,
+        bombs,
         voxel_anims,
         interner,
         terrain_objects,
@@ -1019,6 +1245,7 @@ pub fn selected_weapon_fire_error(
 pub(crate) fn engage_check(
     occupancy: &OccupancyGrid,
     entities: &EntityStore,
+    bombs: &crate::sim::bomb::BombList,
     voxel_anims: &VoxelAnimStore,
     interner: &StringInterner,
     terrain_objects: &TerrainObjectStore,
@@ -1050,6 +1277,7 @@ pub(crate) fn engage_check(
     let error = fire_error_at(
         occupancy,
         entities,
+        bombs,
         voxel_anims,
         interner,
         terrain_objects,
@@ -1082,6 +1310,7 @@ pub(crate) fn engage_check(
         can_fire_at(
             occupancy,
             entities,
+            bombs,
             voxel_anims,
             interner,
             terrain_objects,
@@ -1108,6 +1337,7 @@ pub(crate) fn engage_check(
 pub(crate) fn target_check(
     occupancy: &OccupancyGrid,
     entities: &EntityStore,
+    bombs: &crate::sim::bomb::BombList,
     voxel_anims: &VoxelAnimStore,
     interner: &StringInterner,
     terrain_objects: &TerrainObjectStore,
@@ -1139,6 +1369,7 @@ pub(crate) fn target_check(
         can_fire_at(
             occupancy,
             entities,
+            bombs,
             voxel_anims,
             interner,
             terrain_objects,
@@ -1158,6 +1389,7 @@ pub(crate) fn target_check(
         fire_error_at(
             occupancy,
             entities,
+            bombs,
             voxel_anims,
             interner,
             terrain_objects,
@@ -1205,8 +1437,8 @@ impl<'r> ScanHost for WorldScan<'_, 'r> {
     }
 
     fn set_last_scan_frame(&mut self, frame: i32) {
-        if let Some(entity) = self.sim.substrate.entities.get_mut(self.id) {
-            entity.passive_scan.stamp_scan(frame as u32);
+        if let Some(scan) = self.sim.substrate.entities.passive_scan_mut(self.id) {
+            scan.stamp_scan(frame as u32);
         }
     }
 
@@ -1229,8 +1461,8 @@ impl<'r> ScanHost for WorldScan<'_, 'r> {
     }
 
     fn arm_targeting_timer(&mut self, start: i32, duration: i32) {
-        if let Some(entity) = self.sim.substrate.entities.get_mut(self.id) {
-            entity.passive_scan.arm_timer(start as u32, duration as u32);
+        if let Some(scan) = self.sim.substrate.entities.passive_scan_mut(self.id) {
+            scan.arm_timer(start as u32, duration as u32);
         }
     }
 
@@ -1240,7 +1472,11 @@ impl<'r> ScanHost for WorldScan<'_, 'r> {
     }
 
     fn passively_acquired(&self) -> bool {
-        self.entity().passive_scan.acquired()
+        self.sim
+            .substrate
+            .entities
+            .passive_scan(self.id)
+            .is_some_and(PassiveScan::acquired)
     }
 
     fn select_weapon(&mut self, target: Option<TargetKind>) -> i32 {
@@ -1249,8 +1485,8 @@ impl<'r> ScanHost for WorldScan<'_, 'r> {
             &self.sim.interner,
             &self.sim.terrain_objects,
             &self.sim.house_alliances,
-            self.sim.resolved_terrain.as_ref(),
-            self.sim.overlay_grid.as_ref(),
+            self.sim.map.resolved_terrain.as_ref(),
+            self.sim.map.overlay_grid.as_ref(),
             self.sim.session.binary_frame(),
             self.rules,
             self.id,
@@ -1264,6 +1500,7 @@ impl<'r> ScanHost for WorldScan<'_, 'r> {
         fire_error_at(
             &self.sim.substrate.occupancy,
             &self.sim.substrate.entities,
+            &self.sim.bombs,
             &self.sim.substrate.voxel_anims,
             &self.sim.interner,
             &self.sim.terrain_objects,
@@ -1272,8 +1509,8 @@ impl<'r> ScanHost for WorldScan<'_, 'r> {
             &self.sim.house_alliances,
             &self.sim.active_wave_links,
             &self.sim.houses,
-            self.sim.resolved_terrain.as_ref(),
-            self.sim.overlay_grid.as_ref(),
+            self.sim.map.resolved_terrain.as_ref(),
+            self.sim.map.overlay_grid.as_ref(),
             &self.sim.power_states,
             self.rules,
             self.id,
@@ -1313,6 +1550,7 @@ impl<'r> ScanHost for WorldScan<'_, 'r> {
             self.sim.playfield_bounds(),
             self.sim.playfield_size_height(),
             &mut self.sim.substrate,
+            &self.sim.bombs,
             &self.sim.interner,
             &self.sim.type_tech_levels,
             &self.sim.terrain_objects,
@@ -1324,10 +1562,11 @@ impl<'r> ScanHost for WorldScan<'_, 'r> {
             &self.sim.team_script_vm,
             &self.sim.houses,
             &mut self.sim.scan_batch,
-            self.sim.zone_grid.as_ref(),
-            self.sim.path_grid.as_deref(),
-            self.sim.resolved_terrain.as_ref(),
-            self.sim.overlay_grid.as_ref(),
+            self.sim.map.zone_grid.as_ref(),
+            self.sim.map.path_grid.as_deref(),
+            self.sim.map.resolved_terrain.as_ref(),
+            self.sim.map.overlay_grid.as_ref(),
+            self.sim.map.bridge_state.as_ref(),
             &self.sim.power_states,
             ScanCall::Turn,
             self.rules,
@@ -1399,9 +1638,9 @@ impl<'r> ScanHost for WorldScan<'_, 'r> {
 
     fn debit(&mut self, target: TargetKind, amount: i32) {
         if let TargetKind::Entity(target_id) = target
-            && let Some(target) = self.sim.substrate.entities.get_mut(target_id)
+            && let Some(estimated) = self.sim.substrate.entities.estimated_health_mut(target_id)
         {
-            target.estimated_health.debit(amount);
+            estimated.debit(amount);
         }
     }
 }
@@ -1412,7 +1651,9 @@ impl Simulation {
     /// result latch write before the caller performs any target assignment.
     /// Per-class Greatest_Threat (vtable `+0x3C4`); the latch write is
     /// `FootClass::Greatest_Threat @ 0x004D9920`'s `+0x688` clear (`0x004D9951..0x004D9955`).
-    pub(crate) fn greatest_threat_represented(
+    /// [`greatest_threat_represented_with_bridge_state`] against the live
+    /// world, so a scan sees the bridges a Phobos attack target crosses.
+    pub(crate) fn greatest_threat_represented_with_bridge_state(
         &mut self,
         rules: &RuleSet,
         overlay_registry: Option<&OverlayTypeRegistry>,
@@ -1420,10 +1661,11 @@ impl Simulation {
         mask: ScanMission,
         scan_coord: Option<[i32; 3]>,
     ) -> Option<TargetKind> {
-        greatest_threat_represented(
+        greatest_threat_represented_with_bridge_state(
             self.playfield_bounds(),
             self.playfield_size_height(),
             &mut self.substrate,
+            &self.bombs,
             &self.interner,
             &self.type_tech_levels,
             &self.terrain_objects,
@@ -1434,10 +1676,11 @@ impl Simulation {
             &self.active_wave_links,
             &self.team_script_vm,
             &self.houses,
-            self.zone_grid.as_ref(),
-            self.path_grid.as_deref(),
-            self.resolved_terrain.as_ref(),
-            self.overlay_grid.as_ref(),
+            self.map.zone_grid.as_ref(),
+            self.map.path_grid.as_deref(),
+            self.map.resolved_terrain.as_ref(),
+            self.map.overlay_grid.as_ref(),
+            self.map.bridge_state.as_ref(),
             &self.power_states,
             rules,
             overlay_registry,
@@ -1453,10 +1696,11 @@ impl Simulation {
 /// result latch write before the caller performs any target assignment.
 /// Per-class Greatest_Threat (vtable `+0x3C4`); the latch write is
 /// `FootClass::Greatest_Threat @ 0x004D9920`'s `+0x688` clear (`0x004D9951..0x004D9955`).
-pub(crate) fn greatest_threat_represented(
+pub(crate) fn greatest_threat_represented_with_bridge_state(
     playfield_bounds: Option<PlayfieldBounds>,
     playfield_size_height: Option<i32>,
     substrate: &mut ObjectSubstrate,
+    bombs: &crate::sim::bomb::BombList,
     interner: &StringInterner,
     type_tech_levels: &TypeTechLevels,
     terrain_objects: &TerrainObjectStore,
@@ -1471,6 +1715,7 @@ pub(crate) fn greatest_threat_represented(
     path_grid: Option<&crate::sim::pathfinding::PathGrid>,
     terrain: Option<&ResolvedTerrainGrid>,
     overlays: Option<&crate::sim::overlay_grid::OverlayGrid>,
+    bridge_state: Option<&crate::sim::bridge_state::BridgeRuntimeState>,
     power_states: &PowerStates,
     rules: &RuleSet,
     overlay_registry: Option<&OverlayTypeRegistry>,
@@ -1485,6 +1730,7 @@ pub(crate) fn greatest_threat_represented(
         &substrate.occupancy,
         &substrate.raw_cell_occupation,
         &substrate.entities,
+        bombs,
         &substrate.voxel_anims,
         interner,
         type_tech_levels,
@@ -1500,6 +1746,7 @@ pub(crate) fn greatest_threat_represented(
         path_grid,
         terrain,
         overlays,
+        bridge_state,
         power_states,
         rules,
         overlay_registry,
@@ -1507,16 +1754,76 @@ pub(crate) fn greatest_threat_represented(
         mask,
         scan_coord,
     );
-    Simulation::commit_threat_scan(&mut *rng, &mut *substrate, id, result)
+    Simulation::commit_threat_scan(&mut *rng, &mut substrate.entities, id, result)
+}
+
+/// World-less/fixture entry point: a scan with no bridge records. Production
+/// callers use [`greatest_threat_represented_with_bridge_state`].
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn greatest_threat_represented(
+    playfield_bounds: Option<PlayfieldBounds>,
+    playfield_size_height: Option<i32>,
+    substrate: &mut ObjectSubstrate,
+    bombs: &crate::sim::bomb::BombList,
+    interner: &StringInterner,
+    type_tech_levels: &TypeTechLevels,
+    terrain_objects: &TerrainObjectStore,
+    session: &ScenarioSession,
+    rng: &mut SimRng,
+    fog: &FogState,
+    alliances: &HouseAlliances,
+    active_wave_links: &ActiveWaveLinks,
+    teams: &TeamScriptVm,
+    houses: &Houses,
+    zone_grid: Option<&ZoneGrid>,
+    path_grid: Option<&crate::sim::pathfinding::PathGrid>,
+    terrain: Option<&ResolvedTerrainGrid>,
+    overlays: Option<&crate::sim::overlay_grid::OverlayGrid>,
+    power_states: &PowerStates,
+    rules: &RuleSet,
+    overlay_registry: Option<&OverlayTypeRegistry>,
+    id: u64,
+    mask: ScanMission,
+    scan_coord: Option<[i32; 3]>,
+) -> Option<TargetKind> {
+    greatest_threat_represented_with_bridge_state(
+        playfield_bounds,
+        playfield_size_height,
+        substrate,
+        bombs,
+        interner,
+        type_tech_levels,
+        terrain_objects,
+        session,
+        rng,
+        fog,
+        alliances,
+        active_wave_links,
+        teams,
+        houses,
+        zone_grid,
+        path_grid,
+        terrain,
+        overlays,
+        None,
+        power_states,
+        rules,
+        overlay_registry,
+        id,
+        mask,
+        scan_coord,
+    )
 }
 
 /// [`Self::greatest_threat_represented`] for a scan the batch answers:
 /// the answer made for `call`'s scan when it takes one
-/// ([`Self::take_batched_scan`]), else the live scan.
+/// ([`Self::take_batched_scan`]), else the live scan. A Phobos attack scan
+/// always takes the live path, since batch answers carry no bridge records.
 fn batched_greatest_threat(
     playfield_bounds: Option<PlayfieldBounds>,
     playfield_size_height: Option<i32>,
     substrate: &mut ObjectSubstrate,
+    bombs: &crate::sim::bomb::BombList,
     interner: &StringInterner,
     type_tech_levels: &TypeTechLevels,
     terrain_objects: &TerrainObjectStore,
@@ -1532,6 +1839,7 @@ fn batched_greatest_threat(
     path_grid: Option<&crate::sim::pathfinding::PathGrid>,
     terrain: Option<&ResolvedTerrainGrid>,
     overlays: Option<&crate::sim::overlay_grid::OverlayGrid>,
+    bridge_state: Option<&crate::sim::bridge_state::BridgeRuntimeState>,
     power_states: &PowerStates,
     call: ScanCall,
     rules: &RuleSet,
@@ -1540,28 +1848,41 @@ fn batched_greatest_threat(
     mask: ScanMission,
     scan_coord: Option<[i32; 3]>,
 ) -> Option<TargetKind> {
-    let result = match take_batched_scan(
-        &substrate.occupancy,
-        &substrate.entities,
-        &substrate.voxel_anims,
-        interner,
-        terrain_objects,
-        session,
-        fog,
-        alliances,
-        active_wave_links,
-        teams,
-        houses,
-        scan_batch_slot,
-        terrain,
-        overlays,
-        power_states,
-        call,
-        rules,
-        id,
+    // A batch answer is made without the live bridge record vector, and only
+    // the non-Phobos masks are batched. Phobos attack and move scans therefore
+    // take the live path below so target types 33/37 can read the linked
+    // bridge.
+    let batched = if matches!(
         mask,
-        scan_coord,
+        ScanMission::PhobosAttack { .. } | ScanMission::PhobosMove { .. }
     ) {
+        None
+    } else {
+        take_batched_scan(
+            &substrate.occupancy,
+            &substrate.entities,
+            bombs,
+            &substrate.voxel_anims,
+            interner,
+            terrain_objects,
+            session,
+            fog,
+            alliances,
+            active_wave_links,
+            teams,
+            houses,
+            scan_batch_slot,
+            terrain,
+            overlays,
+            power_states,
+            call,
+            rules,
+            id,
+            mask,
+            scan_coord,
+        )
+    };
+    let result = match batched {
         Some(answer) => answer,
         None => threat_scan(
             playfield_bounds,
@@ -1570,6 +1891,7 @@ fn batched_greatest_threat(
             &substrate.occupancy,
             &substrate.raw_cell_occupation,
             &substrate.entities,
+            bombs,
             &substrate.voxel_anims,
             interner,
             type_tech_levels,
@@ -1585,6 +1907,7 @@ fn batched_greatest_threat(
             path_grid,
             terrain,
             overlays,
+            bridge_state,
             power_states,
             rules,
             overlay_registry,
@@ -1593,7 +1916,7 @@ fn batched_greatest_threat(
             scan_coord,
         ),
     };
-    Simulation::commit_threat_scan(&mut *rng, &mut *substrate, id, result)
+    Simulation::commit_threat_scan(&mut *rng, &mut substrate.entities, id, result)
 }
 
 /// The coordinate a direct Greatest_Threat call ([`direct_greatest_threat`])
@@ -1617,6 +1940,7 @@ pub(super) fn threat_scan(
     occupancy: &OccupancyGrid,
     raw_occupation: &RawCellOccupationGrid,
     entities: &EntityStore,
+    bombs: &crate::sim::bomb::BombList,
     voxel_anims: &VoxelAnimStore,
     interner: &StringInterner,
     type_tech_levels: &TypeTechLevels,
@@ -1632,6 +1956,7 @@ pub(super) fn threat_scan(
     path_grid: Option<&crate::sim::pathfinding::PathGrid>,
     terrain: Option<&ResolvedTerrainGrid>,
     overlays: Option<&crate::sim::overlay_grid::OverlayGrid>,
+    bridge_state: Option<&crate::sim::bridge_state::BridgeRuntimeState>,
     power_states: &PowerStates,
     rules: &RuleSet,
     overlay_registry: Option<&OverlayTypeRegistry>,
@@ -1666,6 +1991,7 @@ pub(super) fn threat_scan(
             occupancy,
             raw_occupation,
             entities,
+            bombs,
             voxel_anims,
             interner,
             type_tech_levels,
@@ -1676,6 +2002,7 @@ pub(super) fn threat_scan(
             active_wave_links,
             teams,
             houses,
+            bridge_state,
             zone_grid,
             path_grid,
             terrain,
@@ -1692,7 +2019,7 @@ impl Simulation {
     /// (`util::forked`).
     fn commit_threat_scan(
         scenario_rng: &mut SimRng,
-        substrate: &mut ObjectSubstrate,
+        entities: &mut EntityStore,
         id: u64,
         mut result: crate::sim::combat::greatest_threat::ThreatScanOutcome,
     ) -> Option<TargetKind> {
@@ -1702,12 +2029,12 @@ impl Simulation {
             *scenario_rng = rng;
         }
         if let Some(collected) = result.take_collected()
-            && let Some(entity) = substrate.entities.get_mut(id)
+            && let Some(entity) = entities.get_mut(id)
         {
             entity.replace_distributed_fire_candidates(collected);
         }
         if result.foot_wrapper_entered()
-            && let Some(entity) = substrate.entities.get_mut(id)
+            && let Some(entity) = entities.get_mut(id)
         {
             entity
                 .seldom
@@ -1732,6 +2059,7 @@ impl Simulation {
             self.playfield_bounds(),
             self.playfield_size_height(),
             &mut self.substrate,
+            &self.bombs,
             &self.interner,
             &self.type_tech_levels,
             &self.terrain_objects,
@@ -1743,10 +2071,11 @@ impl Simulation {
             &self.team_script_vm,
             &self.houses,
             &mut self.scan_batch,
-            self.zone_grid.as_ref(),
-            self.path_grid.as_deref(),
-            self.resolved_terrain.as_ref(),
-            self.overlay_grid.as_ref(),
+            self.map.zone_grid.as_ref(),
+            self.map.path_grid.as_deref(),
+            self.map.resolved_terrain.as_ref(),
+            self.map.overlay_grid.as_ref(),
+            self.map.bridge_state.as_ref(),
             &self.power_states,
             rules,
             overlay_registry,
@@ -1768,6 +2097,7 @@ pub(crate) fn direct_greatest_threat(
     playfield_bounds: Option<PlayfieldBounds>,
     playfield_size_height: Option<i32>,
     substrate: &mut ObjectSubstrate,
+    bombs: &crate::sim::bomb::BombList,
     interner: &StringInterner,
     type_tech_levels: &TypeTechLevels,
     terrain_objects: &TerrainObjectStore,
@@ -1783,6 +2113,7 @@ pub(crate) fn direct_greatest_threat(
     path_grid: Option<&crate::sim::pathfinding::PathGrid>,
     terrain: Option<&ResolvedTerrainGrid>,
     overlays: Option<&crate::sim::overlay_grid::OverlayGrid>,
+    bridge_state: Option<&crate::sim::bridge_state::BridgeRuntimeState>,
     power_states: &PowerStates,
     rules: &RuleSet,
     overlay_registry: Option<&OverlayTypeRegistry>,
@@ -1797,6 +2128,7 @@ pub(crate) fn direct_greatest_threat(
         playfield_bounds,
         playfield_size_height,
         substrate,
+        bombs,
         interner,
         type_tech_levels,
         terrain_objects,
@@ -1812,6 +2144,7 @@ pub(crate) fn direct_greatest_threat(
         path_grid,
         terrain,
         overlays,
+        bridge_state,
         power_states,
         ScanCall::Direct,
         rules,
@@ -1867,9 +2200,8 @@ mod tests {
             sim.session.set_binary_frame_for_test(100);
             sim.substrate
                 .entities
-                .get_mut(scanner)
+                .passive_scan_mut_for_test(scanner)
                 .unwrap()
-                .passive_scan
                 .timer_mut_for_test()
                 .clear();
             let mut ctx = ObjectAiCtx {
@@ -1883,7 +2215,11 @@ mod tests {
                 Some(TargetKind::Entity(victim))
             );
             assert!(
-                actor.passive_scan.acquired(),
+                sim.substrate
+                    .entities
+                    .passive_scan(scanner)
+                    .unwrap()
+                    .acquired(),
                 "the real passive scan installed this target"
             );
 
@@ -1891,11 +2227,12 @@ mod tests {
             if blocked {
                 overlays.place_overlay(13, 12, wall, 0);
             }
-            *sim.overlay_grid = Some(overlays);
+            sim.map.overlay_grid = Some(overlays);
             let actor = sim.substrate.entities.get(scanner).unwrap();
             let subject = FireSubject {
                 occupancy: &sim.substrate.occupancy,
                 entities: &sim.substrate.entities,
+                bombs: &sim.bombs,
                 voxel_anims: &sim.substrate.voxel_anims,
                 interner: &sim.interner,
                 terrain_objects: &sim.terrain_objects,
@@ -1903,8 +2240,8 @@ mod tests {
                 alliances: &sim.house_alliances,
                 active_wave_links: &sim.active_wave_links,
                 houses: &sim.houses,
-                terrain: sim.resolved_terrain.as_ref(),
-                overlays: sim.overlay_grid.as_ref(),
+                terrain: sim.map.resolved_terrain.as_ref(),
+                overlays: sim.map.overlay_grid.as_ref(),
                 power_states: &sim.power_states,
                 rules,
                 fog: Some(sim.fog.fire_view(&sim.house_alliances)),
@@ -1916,8 +2253,8 @@ mod tests {
                     &sim.interner,
                     &sim.terrain_objects,
                     &sim.house_alliances,
-                    sim.resolved_terrain.as_ref(),
-                    sim.overlay_grid.as_ref(),
+                    sim.map.resolved_terrain.as_ref(),
+                    sim.map.overlay_grid.as_ref(),
                     sim.session.binary_frame(),
                     rules,
                     scanner,
@@ -1931,9 +2268,8 @@ mod tests {
             );
             sim.substrate
                 .entities
-                .get_mut(scanner)
+                .passive_scan_mut_for_test(scanner)
                 .unwrap()
-                .passive_scan
                 .timer_mut_for_test()
                 .clear();
             let mut expected_scenario = sim.scenario_rng.clone();
@@ -1942,10 +2278,11 @@ mod tests {
             let mapgen = sim.mapgen_rng.state();
             passive_acquire_step(&mut sim, scanner, rules, &mut ctx);
             let actor = sim.substrate.entities.get(scanner).unwrap();
-            assert_eq!(actor.passive_scan.last_scan_frame(), 100);
-            assert_eq!(actor.passive_scan.timer().start_frame(), 100);
+            let scan = sim.substrate.entities.passive_scan(scanner).unwrap();
+            assert_eq!(scan.last_scan_frame(), 100);
+            assert_eq!(scan.timer().start_frame(), 100);
             assert_eq!(
-                actor.passive_scan.timer().duration(),
+                scan.timer().duration(),
                 rules.general.normal_targeting_delay as u32 + jitter
             );
             assert_eq!(sim.scenario_rng.state(), expected_scenario.state());
@@ -1956,7 +2293,7 @@ mod tests {
                 (!blocked).then_some(TargetKind::Entity(victim)),
                 "a passive target behind an unbreakable wall must be dropped, blocked={blocked}",
             );
-            assert_eq!(actor.passive_scan.acquired(), !blocked);
+            assert_eq!(scan.acquired(), !blocked);
             let after_scan = sim.scenario_rng.state();
             passive_acquire_step(&mut sim, scanner, rules, &mut ctx);
             assert_eq!(
@@ -2461,6 +2798,7 @@ mod tests {
                 passive_acquire_gate(
                     &sim.substrate.occupancy,
                     &sim.substrate.entities,
+                    &sim.bombs,
                     &sim.substrate.voxel_anims,
                     &sim.interner,
                     &sim.terrain_objects,
@@ -2470,8 +2808,8 @@ mod tests {
                     &sim.active_wave_links,
                     &sim.team_script_vm,
                     &sim.houses,
-                    sim.resolved_terrain.as_ref(),
-                    sim.overlay_grid.as_ref(),
+                    sim.map.resolved_terrain.as_ref(),
+                    sim.map.overlay_grid.as_ref(),
                     &sim.power_states,
                     &sim.planning,
                     1,

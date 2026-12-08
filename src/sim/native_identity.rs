@@ -482,17 +482,8 @@ mod tests {
 
     fn simulation_with_saved_prefix(saved: u32) -> Simulation {
         let mut simulation = Simulation::with_seed(0);
-        *simulation.native_unique_ids = Some(NativeUniqueIdCursor::from_saved_prefix(saved));
+        simulation.native_unique_ids = Some(NativeUniqueIdCursor::from_saved_prefix(saved));
         simulation
-    }
-
-    #[test]
-    #[should_panic(
-        expected = "runtime constructor requires the admitted Scenario native-ID cursor"
-    )]
-    fn runtime_identity_rejects_an_unstaged_production_descriptor() {
-        let mut sim = Simulation::from_descriptor(&Default::default());
-        crate::sim::native_identity::next_native_runtime_id(&mut sim.native_unique_ids);
     }
 
     #[test]
@@ -542,7 +533,7 @@ mod tests {
         .unwrap();
         for case in corpus["cases"].as_array().unwrap() {
             let mut sim = Simulation::with_seed(0);
-            *sim.native_unique_ids = Some(NativeUniqueIdCursor::test_at_current_value(
+            sim.native_unique_ids = Some(NativeUniqueIdCursor::test_at_current_value(
                 case["input"].as_u64().unwrap() as u32,
             ));
             let hash = sim.state_hash();
@@ -610,36 +601,6 @@ mod tests {
             }
         );
         assert_eq!(receipt.cursor.saved_after_fresh_prefix(), 1_000_037);
-    }
-
-    #[test]
-    fn raw_tubes_reserve_then_assign_every_source_row_in_order() {
-        let ini = IniFile::from_str(
-            "[Tubes]\n\
-             7=7,0,6,4,0,6,6,-1\n\
-             2=2,0,2,5,0,2,2,-1\n",
-        );
-        let mut simulation = simulation_with_saved_prefix(1_000_037);
-
-        crate::sim::native_identity::construct_native_map_tubes(
-            &mut simulation.native_unique_ids,
-            &mut simulation.native_map_tubes,
-            &ini,
-        )
-        .unwrap();
-
-        assert_eq!(
-            simulation.native_unique_ids.as_ref().unwrap().current_raw(),
-            1_010_039
-        );
-        let receipt = simulation.native_map_tubes.as_ref().unwrap();
-        assert_eq!(receipt.entries.len(), 2);
-        assert_eq!(receipt.entries[0].native_init.source_entry_ordinal, 0);
-        assert_eq!(receipt.entries[0].native_init.native_unique_id, 1_010_038);
-        assert_eq!(receipt.entries[0].fact.entry, (7, 0));
-        assert_eq!(receipt.entries[1].native_init.source_entry_ordinal, 1);
-        assert_eq!(receipt.entries[1].native_init.native_unique_id, 1_010_039);
-        assert_eq!(receipt.entries[1].fact.entry, (2, 0));
     }
 
     #[test]

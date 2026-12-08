@@ -12,11 +12,13 @@ use crate::rules::ruleset::RuleSet;
 use crate::sim::aircraft::carryall::carryall_tote_action;
 use crate::sim::ares_tunnel::AresTunnels;
 use crate::sim::ares_tunnel::ares_tunnel_type;
+use crate::sim::building_power::set_building_online;
 use crate::sim::c4_plant::infantry_per_cell_sabotage;
 use crate::sim::cell_rect::PlayfieldBounds;
 use crate::sim::combat;
 use crate::sim::control_authority::{CommandCapability, ControlScope};
 use crate::sim::entity_store::EntityStore;
+use crate::sim::ext_modules::ModuleEvent;
 use crate::sim::game_entity::GameEntity;
 use crate::sim::house_diplomacy::HouseAlliances;
 use crate::sim::houses::Houses;
@@ -367,13 +369,13 @@ impl Simulation {
             &self.substrate.voxel_anims,
             &self.interner,
             &self.terrain_objects,
-            self.resolved_terrain.as_ref(),
+            self.map.resolved_terrain.as_ref(),
             nav,
             Some(actor_id),
             rules,
         )?;
-        let from = object_get_coords(actor, self.resolved_terrain.as_ref());
-        let to = object_get_coords(target, self.resolved_terrain.as_ref());
+        let from = object_get_coords(actor, self.map.resolved_terrain.as_ref());
+        let to = object_get_coords(target, self.map.resolved_terrain.as_ref());
         let xyz = |point: crate::sim::components::DriveCoord| [point.x, point.y, point.z];
         let distance = distance_3d_leptons(xyz(from), xyz(to));
         if approach.z.wrapping_sub(from.z).wrapping_abs()
@@ -410,7 +412,7 @@ impl Simulation {
                     &self.houses,
                     &self.ares_tunnels,
                     &self.terrain_objects,
-                    self.resolved_terrain.as_ref(),
+                    self.map.resolved_terrain.as_ref(),
                     self.session.binary_frame(),
                     &mut self.lifecycle_test_events,
                     target_id,
@@ -452,13 +454,9 @@ impl Simulation {
                 }
                 // Wasm module `ThievedBy` (stock 3) on the stolen vehicle,
                 // the thief as `other`, before the thief leaves.
-                self.raise_module_infiltration_event(
-                    rules,
-                    context.effects(),
-                    3,
-                    target_id,
-                    actor_id,
-                );
+                if let Some(event) = ModuleEvent::infiltration(3, target_id, actor_id) {
+                    self.raise_module_event(rules, context.effects(), event);
+                }
                 self.uninit_with_context(actor_id, context);
                 return Ok(VehicleCaptureOutcome {
                     consumed: true,
@@ -671,8 +669,8 @@ impl Simulation {
             &self.session,
             &self.house_alliances,
             &self.houses,
-            self.resolved_terrain.as_ref(),
-            self.overlay_grid.as_ref(),
+            self.map.resolved_terrain.as_ref(),
+            self.map.overlay_grid.as_ref(),
             actor_id,
             target_id,
             issuing_house,
@@ -741,8 +739,8 @@ impl Simulation {
             &self.interner,
             &self.terrain_objects,
             &self.house_alliances,
-            self.resolved_terrain.as_ref(),
-            self.overlay_grid.as_ref(),
+            self.map.resolved_terrain.as_ref(),
+            self.map.overlay_grid.as_ref(),
             self.session.binary_frame(),
             control,
             actor_id,
@@ -1028,8 +1026,8 @@ impl Simulation {
             &self.session,
             &self.house_alliances,
             &self.houses,
-            self.resolved_terrain.as_ref(),
-            self.overlay_grid.as_ref(),
+            self.map.resolved_terrain.as_ref(),
+            self.map.overlay_grid.as_ref(),
             actor_id,
             target_id,
             issuing_house,
@@ -1105,8 +1103,8 @@ impl Simulation {
             &self.interner,
             &self.terrain_objects,
             &self.house_alliances,
-            self.resolved_terrain.as_ref(),
-            self.overlay_grid.as_ref(),
+            self.map.resolved_terrain.as_ref(),
+            self.map.overlay_grid.as_ref(),
             self.session.binary_frame(),
             control,
             actor_id,
@@ -1788,9 +1786,9 @@ impl Simulation {
             &self.session,
             &self.debug_tools,
             &self.houses,
-            self.path_grid.as_deref(),
-            self.resolved_terrain.as_ref(),
-            self.overlay_grid.as_ref(),
+            self.map.path_grid.as_deref(),
+            self.map.resolved_terrain.as_ref(),
+            self.map.overlay_grid.as_ref(),
             id,
             rules,
             registry,
@@ -2192,7 +2190,7 @@ fn techno_controllable_for(
     control: Option<&ControlProjection<'_>>,
     player_actor: impl FnOnce(InternedId) -> bool,
 ) -> bool {
-    let Some(actor) = entities.get(id) else {
+    let Some((slot, actor)) = entities.get_in_hot_slot(id) else {
         return false;
     };
     let Some(object) = interner.object_type(actor.type_ref(), rules) else {
@@ -2225,7 +2223,10 @@ fn techno_controllable_for(
         || actor.deactivated.is_offline()
         // Firestorm 2.0 `Can_Player_Move` 0x00631E40 asks Is_Immobilized,
         // which also holds a webbed infantryman (`0x004D5B10`).
-        || actor.is_immobilized(session.binary_frame() as i32)
+        || actor.is_immobilized(
+            session.binary_frame() as i32,
+            entities.unit_death_counter_at(slot),
+        )
     {
         return false;
     }
@@ -2331,13 +2332,13 @@ fn techno_active_for(
     rules: &RuleSet,
     player_actor: impl FnOnce(InternedId) -> bool,
 ) -> bool {
-    let Some(actor) = entities.get(id) else {
+    let Some((slot, actor)) = entities.get_in_hot_slot(id) else {
         return false;
     };
     // Firestorm 2.0 `Can_Player_Fire` 0x00632160 asks Is_Immobilized,
     // which also refuses a webbed infantryman (`0x004D5B10`).
     !actor.deactivated.is_offline()
-        && !actor.is_immobilized(binary_frame as i32)
+        && !actor.is_immobilized(binary_frame as i32, entities.unit_death_counter_at(slot))
         && player_actor(actor.owner())
         && interner
             .object_type(actor.type_ref(), rules)
@@ -2563,7 +2564,7 @@ impl Simulation {
         }
         let coord = crate::sim::movement::ground_pose::object_get_coords(
             target,
-            self.resolved_terrain.as_ref(),
+            self.map.resolved_terrain.as_ref(),
         );
         //51E52F..51E547: signed truncation by256 then packed-word narrowing.
         Some(EngineerBuildingAction::Repair(
@@ -3284,10 +3285,10 @@ impl Simulation {
                     &mut self.waves,
                     &self.houses,
                     &mut self.expiry_listeners,
-                    &mut self.resolved_terrain,
-                    &self.shared_cell_dummy,
-                    &mut self.overlay_grid,
-                    &mut self.smudge_grid,
+                    &mut self.map.resolved_terrain,
+                    &self.map.shared_cell_dummy,
+                    &mut self.map.overlay_grid,
+                    &mut self.map.smudge_grid,
                     &mut self.dirty_cells,
                     &self.power_states,
                     &mut self.alpha_shapes,
@@ -3305,14 +3306,23 @@ impl Simulation {
                     None,
                     context.reborrow(),
                 );
-                if let Some(old_owner) = self
-                    .substrate
-                    .entities
-                    .get(building_id)
-                    .map(|building| building.owner())
-                    && let Some(old_house) = self.houses.get_mut(&old_owner)
+                // VERA's skirmish derelicts start offline. A building an
+                // Engineer takes from a passive house comes back online,
+                // whatever it is: production takes the Primary slot, a Battle
+                // Lab stops being a free source of tech, and a mod's derelict
+                // defense or power plant works and draws its power (#5619).
+                let mut restore_derelict_power = false;
+                if let Some(building) = self.substrate.entities.get(building_id)
+                    && let Some(old_house) = self.houses.get_mut(&building.owner())
                 {
                     old_house.notify_building_capture();
+                    restore_derelict_power = self
+                        .session
+                        .rule_policy()
+                        .bootstrap()
+                        .uses_multiplayer_rules()
+                        && old_house.multiplay_passive()
+                        && building.building.building_online.is_derelict();
                 }
                 self.trigger_runtime
                     .transfer_object_tag(engineer_id, building_id);
@@ -3342,6 +3352,33 @@ impl Simulation {
                         registry,
                         context.effects(),
                     );
+                    if restore_derelict_power
+                        && self
+                            .houses
+                            .get(&capture_owner)
+                            .is_some_and(|house| !house.multiplay_passive())
+                        && self
+                            .substrate
+                            .entities
+                            .get(building_id)
+                            .is_some_and(|building| building.owner() == capture_owner)
+                        && set_building_online(
+                            &mut self.substrate,
+                            &self.interner,
+                            &self.session,
+                            &mut self.fog,
+                            &self.house_alliances,
+                            &mut self.lifecycle_outputs,
+                            &mut self.lighting_sources,
+                            &mut self.houses,
+                            &self.map,
+                            &mut self.power_states,
+                            building_id,
+                            rules,
+                        )
+                    {
+                        self.apply_call_follow_ups(rules, context.effects());
+                    }
                 }
                 if let Some(building) = self.substrate.entities.get_mut(building_id) {
                     // Techno+0x338 (`0x00519F94`).
@@ -3374,7 +3411,7 @@ impl Simulation {
         //519B90/50B6F0 gates insertion itself, including radar dedup state.
         let hut_location = crate::sim::movement::ground_pose::object_location(
             building,
-            self.resolved_terrain.as_ref(),
+            self.map.resolved_terrain.as_ref(),
         )
         .into();
         announce_bridge_repair(
@@ -3479,9 +3516,9 @@ impl Simulation {
                     &mut self.sound_events,
                     &mut self.houses,
                     &self.reveal_viewers,
-                    &self.path_grid,
-                    &self.resolved_terrain,
-                    &mut self.native_allocated_cell_cursor,
+                    &self.map.path_grid,
+                    &self.map.resolved_terrain,
+                    &mut self.map.native_allocated_cell_cursor,
                     &mut self.dirty_cells,
                     &mut self.power_states,
                     &mut self.super_weapons,
@@ -3492,13 +3529,9 @@ impl Simulation {
                 );
                 // Wasm module `SpiedBy` (stock 2) on the building, the spy
                 // as `other`, before the spy leaves (`ext_modules::events`).
-                self.raise_module_infiltration_event(
-                    rules,
-                    frame_effects,
-                    2,
-                    building_id,
-                    infantry_id,
-                );
+                if let Some(event) = ModuleEvent::infiltration(2, building_id, infantry_id) {
+                    self.raise_module_event(rules, frame_effects, event);
+                }
             }
             true
         } else {
@@ -3566,11 +3599,11 @@ impl Simulation {
             &mut self.sound_events,
             &self.team_script_vm,
             &self.houses,
-            self.zone_grid.as_ref(),
-            &self.path_grid,
-            &self.resolved_terrain,
-            &self.shared_cell_dummy,
-            self.overlay_grid.as_ref(),
+            self.map.zone_grid.as_ref(),
+            &self.map.path_grid,
+            &self.map.resolved_terrain,
+            &self.map.shared_cell_dummy,
+            self.map.overlay_grid.as_ref(),
             &self.ares_firestorm,
             &self.ares_tunnels,
             &self.trigger_runtime,
@@ -3595,7 +3628,7 @@ impl Simulation {
         let Some(coord) = self.substrate.entities.get(building_id).map(|building| {
             crate::sim::movement::ground_pose::object_get_coords(
                 building,
-                self.resolved_terrain.as_ref(),
+                self.map.resolved_terrain.as_ref(),
             )
         }) else {
             return Ok(());
@@ -3624,21 +3657,19 @@ impl Simulation {
     /// complete before the next live object is visited. Once the C4Timer
     /// runs out:
     /// - A bridge repair hut (`0x00440213..0x00440331`) collapses its bridge
-    ///   (`0x00574000`, or the wooden `0x00574C20`; `bridge_orchestrator`)
-    ///   and lets its charge go (`+0x6DF`, C4AppliedBy `+0x540`). The hut
-    ///   takes no damage.
+    ///   (`0x00574000`, or the wooden `0x00574C20`; `bridge_orchestrator`,
+    ///   which tells the frame's end) and lets its charge go (`+0x6DF`,
+    ///   C4AppliedBy `+0x540`). The hut takes no damage.
     /// - Any other building takes its own health as `C4Warhead=` damage
     ///   from C4AppliedBy, ignoring defenses (`0x00440333..0x00440358`), and
     ///   keeps the charge.
-    ///
-    /// Answers whether a bridge changed.
     pub(crate) fn tick_pending_building_detonation(
         &mut self,
         building_id: u64,
         rules: &RuleSet,
         overlay_registry: Option<&crate::rules::overlay_types::OverlayTypeRegistry>,
         frame_effects: &mut FrameEffects<'_>,
-    ) -> bool {
+    ) {
         let Some((pending, health, bridge_hut, cell)) = self
             .substrate
             .entities
@@ -3654,14 +3685,14 @@ impl Simulation {
                 ))
             })
         else {
-            return false;
+            return;
         };
         if !pending.timer().expired(self.session.binary_frame() as i32) || health <= 0 {
-            return false;
+            return;
         }
 
         if bridge_hut {
-            let changed = crate::sim::world::bridge_orchestrator::dispatch_bridge_collapse_from_hut_with_overlay_registry(
+            crate::sim::world::bridge_orchestrator::dispatch_bridge_collapse_from_hut_with_overlay_registry(
                 self,
                 rules,
                 cell,
@@ -3670,7 +3701,7 @@ impl Simulation {
             if let Some(hut) = self.substrate.entities.get_mut(building_id) {
                 hut.building.pending_c4_detonation.cancel();
             }
-            return changed;
+            return;
         }
 
         let event = crate::sim::combat::EntityDamageEvent::direct_receiver(
@@ -3687,8 +3718,14 @@ impl Simulation {
                 arg6: false,
             },
         );
-        self.commit_noncombat_aoe_hits(rules, overlay_registry, &[event], frame_effects);
-        false
+        self.commit_noncombat_aoe_receivers(
+            rules,
+            overlay_registry,
+            &[crate::sim::combat::combat_aoe::AreaDamageReceiver::Entity(
+                event,
+            )],
+            frame_effects,
+        );
     }
 }
 
@@ -3711,7 +3748,7 @@ mod repair_notification_tests {
         sim.session.set_game_mode(
             crate::sim::scenario_session::ScenarioGameMode::from_legacy_nonzero(true),
         );
-        *sim.scenario_rng = crate::sim::rng::SimRng::new(0);
+        sim.scenario_rng = crate::sim::rng::SimRng::new(0);
         let bytes = crate::sim::snapshot::GameSnapshot::save(&sim, 0, 0, "notification", 0);
         let restore = || {
             crate::sim::snapshot::GameSnapshot::load(&bytes)

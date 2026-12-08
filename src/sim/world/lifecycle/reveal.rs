@@ -23,16 +23,28 @@ use crate::sim::cell_neighbors::foot_neighbors_after_unlimbo;
 use crate::sim::cell_rect::PlayfieldBounds;
 use crate::sim::entity_store::EntityStore;
 use crate::sim::house_threat::spatial_threat_after_unlimbo;
-#[cfg(feature = "phobos")]
 use crate::sim::house_tracking::phobos_tracking_before_unlimbo;
+use crate::sim::light_sources::LightingSources;
 use crate::sim::light_sources::light_building;
 use crate::sim::particles::spawn::construct_natural_particle_system;
+use crate::sim::power_system::PowerStates;
+use crate::sim::sensor_lifecycle::add_unit_sensors_at_current;
+use crate::sim::trigger_runtime::TriggerRuntime;
+use crate::sim::vision::FogState;
+use crate::sim::world::CallFollowUps;
+use crate::sim::world::WorldMap;
 use crate::sim::world::alpha_shape::unlimbo_alpha_shape;
 use crate::sim::world::fog_objects::freeze_building_in_fog;
 use crate::sim::world::house_base::recalculate_house_base_geometry;
+use crate::sim::world::lifecycle::ObjectPlacementScope;
+use crate::sim::world::lifecycle::discovery::discover_building_owner_after_unlimbo;
+use crate::sim::world::lifecycle::discovery::discover_by_player;
+use crate::sim::world::lifecycle::discovery::discover_techno;
 use crate::sim::world::lifecycle::logic_objects::register_logic_object;
+use crate::sim::world::lifecycle::placement::begin_mark_entity_put;
 use crate::sim::world::lifecycle::placement::fill_base_plan_from_successful_building_unlimbo;
 use crate::sim::world::lifecycle::placement::mark_building_base_reservation_with_arg;
+use crate::sim::world::lifecycle::placement::mark_building_cell_put;
 use crate::sim::world::lifecycle::placement::reveal_position_is_in_playfield;
 use crate::sim::world::playfield_membership::entity_playfield_membership_mode_one;
 use crate::sim::world::playfield_membership::establish_entity_playfield_membership_on_unlimbo;
@@ -200,10 +212,22 @@ fn unlimbo_z(
     Some(input_z.max(ground_z))
 }
 
-/// The object's own Location (`Object+0x9C`), the coordinate a Reveal at the
-/// current position passes on.
-fn current_reveal_position(entities: &EntityStore, stable_id: u64) -> Option<RevealPosition> {
-    entities.get(stable_id).map(|entity| entity.position)
+/// The request for a Reveal at the object's own Location (`Object+0x9C`),
+/// the coordinate a Reveal at the current position passes on, with its
+/// placement admitted (`MarkSucceeded`) and logic entry allowed; `None` for a
+/// missing object. The caller makes that Reveal
+/// ([`Simulation::try_reveal_entity_with_context`]): in production,
+/// `board_passenger`'s recovery of a passenger its carrier refused.
+#[must_use = "try_reveal_entity_with_context the object with it"]
+pub(crate) fn current_reveal_request(
+    entities: &EntityStore,
+    stable_id: u64,
+) -> Option<RevealRequest> {
+    entities.get(stable_id).map(|entity| RevealRequest {
+        position: entity.position,
+        placement: PlacementEvidence::MarkSucceeded,
+        logic_eligible: true,
+    })
 }
 
 impl Simulation {
@@ -219,8 +243,8 @@ impl Simulation {
                 &mut self.lifecycle_test_events,
                 &mut self.projectiles,
                 &mut self.waves,
-                self.resolved_terrain.as_ref(),
-                self.smudge_grid.as_ref(),
+                self.map.resolved_terrain.as_ref(),
+                self.map.smudge_grid.as_ref(),
                 &mut self.alpha_shapes,
                 stable_id,
                 crate::rules::ruleset::RuleSet::empty_for_test(),
@@ -237,24 +261,17 @@ impl Simulation {
                 &mut self.lifecycle_test_events,
                 &mut self.projectiles,
                 &mut self.waves,
-                self.smudge_grid.as_ref(),
+                self.map.smudge_grid.as_ref(),
                 stable_id,
             );
             return RevealOutcome::Revealed {
                 logic_registered: registered,
             };
         }
-        let Some(position) = current_reveal_position(&self.substrate.entities, stable_id) else {
+        let Some(request) = current_reveal_request(&self.substrate.entities, stable_id) else {
             return RevealOutcome::Failed(RevealFailure::MissingObject);
         };
-        let outcome = self.try_reveal_entity(
-            stable_id,
-            RevealRequest {
-                position,
-                placement: PlacementEvidence::MarkSucceeded,
-                logic_eligible: true,
-            },
-        );
+        let outcome = self.try_reveal_entity(stable_id, request);
         // What its sight left for the world lands with it: callers reveal
         // between frames.
         if crate::sim::world::follow_ups::has_world_follow_ups(
@@ -287,24 +304,20 @@ impl Simulation {
         outcome
     }
 
-    /// A nested Reveal retains the enclosing frame and receiver authorities.
+    /// For tests: a Reveal at the object's current Location
+    /// ([`current_reveal_request`]) that retains the enclosing frame and
+    /// receiver authorities, as `board_passenger`'s recovery makes it in
+    /// production.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn reveal_entity_with_context(
         &mut self,
         stable_id: u64,
         context: UninitContext<'_>,
     ) -> RevealOutcome {
-        let Some(position) = current_reveal_position(&self.substrate.entities, stable_id) else {
+        let Some(request) = current_reveal_request(&self.substrate.entities, stable_id) else {
             return RevealOutcome::Failed(RevealFailure::MissingObject);
         };
-        self.try_reveal_entity_with_context(
-            stable_id,
-            RevealRequest {
-                position,
-                placement: PlacementEvidence::MarkSucceeded,
-                logic_eligible: true,
-            },
-            context,
-        )
+        self.try_reveal_entity_with_context(stable_id, request, context)
     }
 
     /// `TechnoClass::Unlimbo`'s barrel elevation writes (`+0x370`,
@@ -382,7 +395,7 @@ impl Simulation {
             self.playfield_bounds(),
             &self.substrate.entities,
             &self.interner,
-            self.resolved_terrain.as_ref(),
+            self.map.resolved_terrain.as_ref(),
             stable_id,
             position,
             context.reborrow(),
@@ -422,7 +435,48 @@ impl Simulation {
             return RevealOutcome::Failed(RevealFailure::MarkFailed);
         }
 
-        if !self.mark_entity_put(stable_id, context.reborrow()) {
+        // Test composite: `Simulation::mark_entity_put`.
+        let marked = match begin_mark_entity_put(
+            self.playfield_bounds(),
+            &mut self.substrate,
+            &self.interner,
+            &self.session,
+            &self.object_placement_scope,
+            &self.fog,
+            &mut self.lifecycle_test_events,
+            &mut self.houses,
+            &mut self.map,
+            &mut self.power_states,
+            &self.trigger_runtime,
+            stable_id,
+            context.reborrow(),
+        ) {
+            super::MarkPut::Done(ok) => ok,
+            super::MarkPut::Building(put) => {
+                for index in 0..put.linked_cell_count() {
+                    mark_building_cell_put(
+                        &mut self.substrate.occupancy,
+                        &mut self.substrate.entities,
+                        &mut self.substrate.call_follow_ups,
+                        &self.interner,
+                        &self.session,
+                        &self.object_placement_scope,
+                        &self.fog,
+                        &mut self.houses,
+                        &self.map,
+                        &mut self.power_states,
+                        &self.trigger_runtime,
+                        stable_id,
+                        &put,
+                        index,
+                        context.reborrow(),
+                    );
+                    self.apply_call_follow_ups(context.rules(), context.effects());
+                }
+                self.finish_building_put(stable_id, put, context.reborrow())
+            }
+        };
+        if !marked {
             if let Some(entity) = self.substrate.entities.get_mut(stable_id) {
                 entity.lifecycle.in_limbo = true;
             }
@@ -435,7 +489,7 @@ impl Simulation {
         establish_entity_playfield_membership_on_unlimbo(
             self.playfield_bounds(),
             &mut self.substrate.entities,
-            self.resolved_terrain.as_ref(),
+            self.map.resolved_terrain.as_ref(),
             stable_id,
             context.reborrow(),
         );
@@ -463,8 +517,8 @@ impl Simulation {
                 &self.house_alliances,
                 &mut self.houses,
                 &self.reveal_viewers,
-                &self.path_grid,
-                &self.resolved_terrain,
+                &self.map.path_grid,
+                &self.map.resolved_terrain,
                 &mut self.dirty_cells,
                 &mut self.power_states,
                 &self.trigger_runtime,
@@ -476,11 +530,21 @@ impl Simulation {
         // (`0x006F6D8F`), behind its alive gate (`0x006F6D04`: a dead Techno
         // returns success before it).
         if techno_alive_on_entry {
-            #[cfg(feature = "phobos")]
+            let auto_death = self
+                .substrate
+                .entities
+                .get(stable_id)
+                .and_then(|entity| {
+                    self.interner
+                        .object_type(entity.type_ref(), context.rules())
+                })
+                .is_some_and(|object| object.phobos_auto_death().behavior.is_some());
             phobos_tracking_before_unlimbo(
                 &mut self.substrate.entities,
                 &self.substrate.phobos_limbo_control,
                 &mut self.houses,
+                auto_death,
+                &mut self.auto_death_objects,
                 stable_id,
             );
             house_added_to_game(
@@ -551,7 +615,7 @@ impl Simulation {
                 self.playfield_bounds(),
                 &self.substrate.entities,
                 stable_id,
-                context.terrain().or(self.resolved_terrain.as_ref()),
+                context.terrain().or(self.map.resolved_terrain.as_ref()),
             ) == Some(false)
             && let Some(entity) = self.substrate.entities.get_mut(stable_id)
         {
@@ -565,7 +629,7 @@ impl Simulation {
                 &self.interner,
                 &self.house_alliances,
                 &mut self.houses,
-                self.resolved_terrain.as_ref(),
+                self.map.resolved_terrain.as_ref(),
                 stable_id,
                 context.rules(),
                 context.terrain(),
@@ -581,14 +645,14 @@ impl Simulation {
                 &mut self.substrate,
                 &self.interner,
                 &mut self.terrain_objects,
-                *self.object_placement_scope_depth,
+                self.object_placement_scope.depth(),
                 &mut self.native_unique_ids,
                 &mut self.lifecycle_test_events,
                 &mut self.projectiles,
                 &mut self.waves,
-                self.resolved_terrain.as_ref(),
-                &self.shared_cell_dummy,
-                self.smudge_grid.as_ref(),
+                self.map.resolved_terrain.as_ref(),
+                &self.map.shared_cell_dummy,
+                self.map.smudge_grid.as_ref(),
                 self.session.binary_frame(),
                 stable_id,
                 context.rules(),
@@ -618,7 +682,7 @@ impl Simulation {
         let reveal_slope = self.substrate.entities.get(stable_id).and_then(|entity| {
             context
                 .terrain()
-                .or(self.resolved_terrain.as_ref())?
+                .or(self.map.resolved_terrain.as_ref())?
                 .cell(entity.position.rx(), entity.position.ry())
                 .map(|cell| cell.slope_type)
         });
@@ -650,16 +714,33 @@ impl Simulation {
         // ObjectUnlimbo5F4FB4 Mark/CellPUT has already run. Foot4D722F calls
         // +198(owner) next; only afterward Infantry51E0EF clears +41B for
         // exactly Sight=0. Never move these producers before the Mark call.
-        if let Some(entity) = self.substrate.entities.get(stable_id)
-            && entity.category() != EntityCategory::Structure
+        if let Some(owner) = self
+            .substrate
+            .entities
+            .get(stable_id)
+            .filter(|entity| entity.category() != EntityCategory::Structure)
+            .map(|entity| entity.owner())
         {
-            self.discover_techno(stable_id, entity.owner(), context.reborrow());
+            discover_techno(
+                &mut self.substrate.entities,
+                &mut self.substrate.call_follow_ups,
+                &self.interner,
+                &self.session,
+                &self.object_placement_scope,
+                &mut self.houses,
+                &mut self.power_states,
+                &self.trigger_runtime,
+                stable_id,
+                owner,
+                context.reborrow(),
+            );
+            self.apply_call_follow_ups(context.rules(), context.effects());
         }
         let high_flight = foot_neighbors_after_unlimbo(
             &mut self.substrate,
             &self.interner,
-            &self.resolved_terrain,
-            &mut self.overlay_grid,
+            &self.map.resolved_terrain,
+            &mut self.map.overlay_grid,
             stable_id,
             context.rules,
         );
@@ -710,7 +791,20 @@ impl Simulation {
         // arm (`0x004DE8DE..0x004DE909`), which sets byte +0x80 on a
         // building not owned by the local player in each stamped cell, has
         // no port; the field is not identified.
-        self.add_unit_sensors_at_current(stable_id, context.rules(), context.registry());
+        add_unit_sensors_at_current(
+            &self.substrate.occupancy,
+            &mut self.substrate.entities,
+            &mut self.substrate.call_follow_ups,
+            &self.interner,
+            &self.session,
+            &mut self.fog,
+            &mut self.lifecycle_outputs,
+            &self.houses,
+            stable_id,
+            context.rules(),
+            context.registry(),
+        );
+        self.apply_call_follow_ups(context.rules(), context.effects());
         // Unit737BBE..737BD2 / Aircraft414403..414417 snap Secondary after
         // Foot success, including dead-Techno success. The Techno body snap
         // above has its own alive gate and precedes idle. Diagnostic callers
@@ -754,13 +848,12 @@ impl Simulation {
             } else {
                 0
             };
-            if let Some(entity) = self.substrate.entities.get_mut(stable_id) {
-                entity.restart_native_stage(
-                    value,
-                    self.session.binary_frame() as i32,
-                    i32::from(visceroid || drone),
-                );
-            }
+            self.substrate.entities.restart_native_stage(
+                stable_id,
+                value,
+                self.session.binary_frame() as i32,
+                i32::from(visceroid || drone),
+            );
         }
         // Aircraft4143A8 follows successful Foot Unlimbo, including the dead
         // Techno success arm. Failed placement above must not promote +3D4.
@@ -774,7 +867,7 @@ impl Simulation {
         //   passengers after Unlimbo, and `superweapon::paradrop` records why
         //   VERA keeps no latch for the paradrop's own writes (`0x0065E7B8`,
         //   `0x0065DCE9`).
-        if let Some(entity) = self.substrate.entities.get_mut(stable_id) {
+        if let Some((entity, stage)) = self.substrate.entities.get_mut_with_stage(stable_id) {
             let type_id = self.interner.resolve(entity.type_ref());
             entity.retain_aircraft_unlimbo_control(context.rules(), type_id);
             if entity.category() == EntityCategory::Aircraft
@@ -785,9 +878,10 @@ impl Simulation {
             {
                 let height = crate::sim::movement::air_movement::current_fly_height(
                     entity,
-                    context.terrain().or(self.resolved_terrain.as_ref()),
+                    context.terrain().or(self.map.resolved_terrain.as_ref()),
                 );
                 entity.finish_aircraft_unlimbo(
+                    stage,
                     height,
                     object.flight_level(context.rules().general.flight_level),
                     self.session.binary_frame() as i32,
@@ -815,7 +909,7 @@ impl Simulation {
                 )
             })
         {
-            let terrain = context.terrain().or(self.resolved_terrain.as_ref());
+            let terrain = context.terrain().or(self.map.resolved_terrain.as_ref());
             let deck = crate::sim::movement::ground_pose::ground_surface_z_at(
                 [coord.x, coord.y],
                 true,
@@ -830,7 +924,7 @@ impl Simulation {
                     coord,
                     true,
                     terrain,
-                    self.path_grid.as_deref(),
+                    self.map.path_grid.as_deref(),
                 );
                 #[cfg(any(test, feature = "test-support"))]
                 trace_lifecycle_for_test(
@@ -866,6 +960,12 @@ impl Simulation {
                 .is_some_and(|entity| entity.category() == EntityCategory::Structure)
         {
             for &viewer in fog_viewers(&self.session, &self.houses, &self.reveal_viewers).iter() {
+                let _seat = crate::sim::world::seat_map_walk(
+                    &self.session,
+                    &self.houses,
+                    context.terrain().or(self.map.resolved_terrain.as_ref()),
+                    viewer,
+                );
                 freeze_building_in_fog(
                     &mut self.substrate.entities,
                     &self.substrate.anims,
@@ -874,7 +974,7 @@ impl Simulation {
                     &self.session,
                     &mut self.fog,
                     &mut self.lifecycle_outputs,
-                    self.resolved_terrain.as_ref(),
+                    self.map.resolved_terrain.as_ref(),
                     viewer,
                     stable_id,
                     false,
@@ -917,10 +1017,10 @@ impl Simulation {
                 &self.interner,
                 &self.terrain_objects,
                 &mut self.houses,
-                self.zone_grid.as_ref(),
-                self.path_grid.as_deref(),
-                self.resolved_terrain.as_ref(),
-                self.overlay_grid.as_ref(),
+                self.map.zone_grid.as_ref(),
+                self.map.path_grid.as_deref(),
+                self.map.resolved_terrain.as_ref(),
+                self.map.overlay_grid.as_ref(),
                 self.session.binary_frame(),
                 owner,
                 context.rules(),
@@ -955,19 +1055,46 @@ impl Simulation {
             &mut self.substrate,
             &mut self.lifecycle_test_events,
             &mut self.houses,
-            &self.resolved_terrain,
+            &self.map.resolved_terrain,
             stable_id,
             false,
             context.reborrow(),
         );
-        self.light_building_at_unlimbo(stable_id, context.reborrow());
+        light_building_at_unlimbo(
+            &mut self.substrate.entities,
+            &mut self.substrate.call_follow_ups,
+            &self.interner,
+            &self.session,
+            &self.object_placement_scope,
+            &self.fog,
+            &mut self.lighting_sources,
+            &mut self.houses,
+            &self.map,
+            &mut self.power_states,
+            &self.trigger_runtime,
+            stable_id,
+            context.reborrow(),
+        );
+        self.apply_call_follow_ups(context.rules(), context.effects());
         // Residual: 0x00440E02..0x00440E57. A LaserFencePost= building, in
         // the world and not in limbo outside the placement scope
         // (0x00A8E7AC), extends fence sections toward the posts in its four
         // directions (0x00452DC0 with 0, 2, 4, 6) and reconnects
         // (0x004533A0(1)). VERA has no fence sections: a mod's posts stand
         // without a fence between them. No retail type is LaserFencePost=.
-        self.discover_building_owner_after_unlimbo(stable_id, context.reborrow());
+        discover_building_owner_after_unlimbo(
+            &mut self.substrate.entities,
+            &mut self.substrate.call_follow_ups,
+            &self.interner,
+            &self.session,
+            &self.object_placement_scope,
+            &mut self.houses,
+            &mut self.power_states,
+            &self.trigger_runtime,
+            stable_id,
+            context.reborrow(),
+        );
+        self.apply_call_follow_ups(context.rules(), context.effects());
         // 0x00440E99..0x00440EB5: a type with NaturalParticleSystem=
         // (Type+0x764) and no system yet (+0x30C) builds one. No retail
         // BuildingType sets the key.
@@ -988,13 +1115,14 @@ impl Simulation {
                 &mut self.lifecycle_test_events,
                 &mut self.projectiles,
                 &mut self.waves,
-                &self.resolved_terrain,
-                self.smudge_grid.as_ref(),
+                &self.map.resolved_terrain,
+                self.map.smudge_grid.as_ref(),
                 &mut self.alpha_shapes,
                 stable_id,
                 context.rules(),
             );
         }
+        self.refresh_building_walls(stable_id, context.rules(), false);
         // While Ares plays, BuildingClass_Put_DontSpawnSpotlight (1004EA10,
         // hook 0x441163) skips this: TechnoClass's Put hook built the light.
         if !context.rules.ares() {
@@ -1002,14 +1130,14 @@ impl Simulation {
                 &mut self.substrate,
                 &self.interner,
                 &mut self.terrain_objects,
-                *self.object_placement_scope_depth,
+                self.object_placement_scope.depth(),
                 &mut self.native_unique_ids,
                 &mut self.lifecycle_test_events,
                 &mut self.projectiles,
                 &mut self.waves,
-                self.resolved_terrain.as_ref(),
-                &self.shared_cell_dummy,
-                self.smudge_grid.as_ref(),
+                self.map.resolved_terrain.as_ref(),
+                &self.map.shared_cell_dummy,
+                self.map.smudge_grid.as_ref(),
                 self.session.binary_frame(),
                 stable_id,
                 context.rules(),
@@ -1058,7 +1186,7 @@ impl Simulation {
             Self::submit_entity_display(
                 &self.interner,
                 &mut self.substrate,
-                &self.resolved_terrain,
+                &self.map.resolved_terrain,
                 stable_id,
                 context.rules,
                 context.terrain(),
@@ -1076,7 +1204,7 @@ impl Simulation {
                     &mut self.lifecycle_test_events,
                     &mut self.projectiles,
                     &mut self.waves,
-                    self.smudge_grid.as_ref(),
+                    self.map.smudge_grid.as_ref(),
                     stable_id,
                 );
             }
@@ -1089,7 +1217,7 @@ impl Simulation {
                 &self.interner,
                 &self.terrain_objects,
                 &self.projectiles,
-                self.resolved_terrain.as_ref(),
+                self.map.resolved_terrain.as_ref(),
                 &mut self.alpha_shapes,
                 stable_id,
                 crate::sim::world::substrate::ObjectKind::Entity,
@@ -1112,13 +1240,23 @@ impl Simulation {
                 ))
             })
         {
-            crate::sim::production::update_factory_queue(
-                self,
+            crate::sim::production::queue_factory_update(
+                &self.substrate.entities,
+                &mut self.substrate.call_follow_ups,
+                &self.interner,
+                &self.type_tech_levels,
+                &mut self.production,
+                &self.session,
+                &self.debug_tools,
+                &mut self.houses,
+                &self.power_states,
+                &self.trigger_runtime,
+                &self.ext_modules,
                 rules,
                 owner,
                 category,
-                context.effects(),
             );
+            self.apply_call_follow_ups(rules, context.effects());
         }
         RevealOutcome::Revealed { logic_registered }
     }
@@ -1147,41 +1285,66 @@ impl Simulation {
             entity.seldom.ai_sell_repair.make_repairable();
         }
     }
+}
 
-    /// `BuildingClass::Unlimbo 0x00440D25..0x00440D6C`: only a campaign
-    /// building the player has discovered (`+0x41B`), or whose Unlimbo cell's
-    /// ground is not open to the player (`Cell+0x12C & 0x10`), is lit here
-    /// ([`Self::light_building`]). Any other takes DiscoveredBy(PlayerPtr)
-    /// (`0x00440D61`, [`Self::discover_by_player`]) and is lit when it
-    /// opens. That call mostly repeats CellPUT's, which tests the
-    /// height-projected cell's mapped bit instead; where CellPUT missed the
-    /// building, a human-owned one opens and lights here.
-    fn light_building_at_unlimbo(&mut self, id: u64, context: UninitContext<'_>) {
-        let Some(entity) = self
-            .substrate
-            .entities
-            .get(id)
-            .filter(|entity| entity.category() == EntityCategory::Structure)
-        else {
-            return;
-        };
-        let (rx, ry) = (entity.position.rx(), entity.position.ry());
-        let lit = self.session.uses_local_player_shroud()
-            && (entity.seldom.discovery.discovered_by_current_house()
-                || !self
-                    .session
-                    .current_house()
-                    .is_some_and(|player| self.fog.is_ground_open(player, rx, ry)));
-        if lit {
-            light_building(
-                &self.substrate.entities,
-                &self.interner,
-                &mut self.lighting_sources,
-                id,
-                context.rules(),
-            );
-        } else {
-            self.discover_by_player(id, None, context);
-        }
+/// `BuildingClass::Unlimbo 0x00440D25..0x00440D6C`: only a campaign
+/// building the player has discovered (`+0x41B`), or whose Unlimbo cell's
+/// ground is not open to the player (`Cell+0x12C & 0x10`), is lit here
+/// ([`light_building`]). Any other takes DiscoveredBy(PlayerPtr)
+/// (`0x00440D61`, [`super::discovery::discover_by_player`]) and is lit
+/// when it opens. That call mostly repeats CellPUT's, which tests the
+/// height-projected cell's mapped bit instead; where CellPUT missed the
+/// building, a human-owned one opens and lights here.
+fn light_building_at_unlimbo(
+    entities: &mut EntityStore,
+    call_follow_ups: &mut CallFollowUps,
+    interner: &StringInterner,
+    session: &ScenarioSession,
+    object_placement_scope: &ObjectPlacementScope,
+    fog: &FogState,
+    lighting_sources: &mut LightingSources,
+    houses: &mut Houses,
+    map: &WorldMap,
+    power_states: &mut PowerStates,
+    triggers: &TriggerRuntime,
+    id: u64,
+    context: UninitContext<'_>,
+) {
+    let Some(entity) = entities
+        .get(id)
+        .filter(|entity| entity.category() == EntityCategory::Structure)
+    else {
+        return;
+    };
+    let (rx, ry) = (entity.position.rx(), entity.position.ry());
+    let lit = session.uses_local_player_shroud()
+        && (entity.seldom.discovery.discovered_by_current_house()
+            || !session
+                .current_house()
+                .is_some_and(|player| fog.is_ground_open(player, rx, ry)));
+    if lit {
+        light_building(
+            &*entities,
+            interner,
+            &mut *lighting_sources,
+            id,
+            context.rules(),
+        );
+    } else {
+        discover_by_player(
+            entities,
+            call_follow_ups,
+            interner,
+            session,
+            object_placement_scope,
+            fog,
+            houses,
+            map,
+            power_states,
+            triggers,
+            id,
+            None,
+            context,
+        );
     }
 }

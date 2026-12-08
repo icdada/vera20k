@@ -6,6 +6,7 @@
 //! queued commands — lives in the simulation, never here.
 
 use crate::sim::intern::InternedId;
+use crate::sim::production::BuildingPlacementPreview;
 use crate::sim::snapshot::saved_local_view::{
     SavedCursorModes, SavedLocalView, SavedLocalViewError, SavedTargeting,
 };
@@ -63,7 +64,8 @@ pub(crate) struct BuildingPlacementInputView<'a> {
 /// than inferring the target from the failing event's type.
 struct SavedBuildingPlacement {
     target: BuildingPlacementTarget,
-    preview: Option<crate::sim::production::BuildingPlacementPreview>,
+    retry_preview: Option<BuildingPlacementPreview>,
+    pending_preview: Option<BuildingPlacementPreview>,
 }
 
 /// A saved view whose identities and selection timeline were checked against
@@ -229,6 +231,10 @@ pub(crate) struct MatchInputState {
     pub(crate) zoom_level: f32,
     /// Target zoom level — mouse wheel sets this; `zoom_level` eases toward it.
     pub(crate) zoom_target: f32,
+    /// Lower zoom floor for a whole-map video. Only `--features video` sets
+    /// it; the game's wheel range keeps its native 0.5 floor.
+    #[cfg(feature = "video")]
+    pub(crate) zoom_floor_override: Option<f32>,
     /// World-space anchor point for zoom animation. The camera adjusts each frame
     /// so this world point stays at `zoom_anchor_screen` during the zoom ease.
     pub(crate) zoom_anchor_world: [f32; 2],
@@ -289,19 +295,12 @@ pub(crate) struct MatchInputState {
     /// Button owning the pending radar press. VERA right-click controls use
     /// Right; retail input uses Left. Other button edges cannot steal it.
     minimap_press_button: Option<MouseButton>,
+    /// The touch HUD's minimap press moved; its release finishes a pan, not an order.
+    minimap_drag: bool,
     /// Touch gestures translated into mouse input (Windows touchscreens). Its
     /// sticky gesture lives here, beside the other pointer bytes, so the match
     /// teardown ladder resets it with them.
     pub(crate) touch_mapper: crate::app::input::touch::TouchMouseMapper,
-    /// The browser touch HUD's 框选 switch (`app::mobile_hud`): a one-finger
-    /// drag draws the select box instead of panning the camera.
-    #[cfg_attr(
-        not(any(
-            target_os = "android",
-            all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")
-        )),
-        expect(dead_code, reason = "only the touch HUD sets it")
-    )]
     /// The browser touch HUD's force-fire button: the next order is given as
     /// with Ctrl held (`dispatch::is_ctrl_held`). Never set elsewhere.
     pub(crate) touch_force_fire: bool,
@@ -695,6 +694,7 @@ impl MatchInputState {
             tactical_tip_seen: Default::default(),
             cursor_feedback_seen: Default::default(),
             minimap_press_button: None,
+            minimap_drag: false,
             touch_mapper: crate::app::input::touch::TouchMouseMapper::new(),
             touch_force_fire: false,
             cursor_from_touch: false,
@@ -719,6 +719,8 @@ impl MatchInputState {
             pending_camera_scroll: Default::default(),
             zoom_level: 1.0,
             zoom_target: 1.0,
+            #[cfg(feature = "video")]
+            zoom_floor_override: None,
             zoom_anchor_world: [0.0, 0.0],
             zoom_anchor_screen: [0.0, 0.0],
             edge_scroll: crate::app::input::camera::EdgeScrollState::default(),
@@ -880,6 +882,7 @@ impl MatchInputState {
     pub(crate) fn submit_building_placement(
         &mut self,
         sidebar: &mut crate::app::sidebar_projection::SidebarModel,
+        pending_preview: Option<BuildingPlacementPreview>,
     ) {
         if let Some(crate::app::types::TargetingMode::BuildingPlacement(target)) =
             &self.targeting_mode
@@ -895,7 +898,8 @@ impl MatchInputState {
                 );
                 self.saved_building_placement = Some(SavedBuildingPlacement {
                     target,
-                    preview: self.building_placement_preview.take(),
+                    retry_preview: self.building_placement_preview.take(),
+                    pending_preview,
                 });
             }
             other => self.targeting_mode = other,
@@ -906,12 +910,10 @@ impl MatchInputState {
     /// marks the saved transaction's cells (flag 4) at the click, and
     /// HousePlace (`0x004FB328`, `0x004FB48F`) and PointerExpired
     /// (`0x006DA58C`) unmark them as they drop it.
-    pub(crate) fn pending_building_placement_preview(
-        &self,
-    ) -> Option<&crate::sim::production::BuildingPlacementPreview> {
+    pub(crate) fn pending_building_placement_preview(&self) -> Option<&BuildingPlacementPreview> {
         self.saved_building_placement
             .as_ref()
-            .and_then(|saved| saved.preview.as_ref())
+            .and_then(|saved| saved.pending_preview.as_ref())
     }
 
     /// HousePlace4FB395..4FB49A restores the saved transaction, including an
@@ -926,7 +928,7 @@ impl MatchInputState {
         self.targeting_mode = Some(crate::app::types::TargetingMode::BuildingPlacement(
             saved.target,
         ));
-        self.building_placement_preview = saved.preview;
+        self.building_placement_preview = saved.retry_preview;
         true
     }
 
@@ -1003,7 +1005,7 @@ impl MatchInputState {
             saved_preview_present: self
                 .saved_building_placement
                 .as_ref()
-                .is_some_and(|saved| saved.preview.is_some()),
+                .is_some_and(|saved| saved.retry_preview.is_some()),
         }
     }
 
@@ -1015,6 +1017,30 @@ impl MatchInputState {
         self.minimap_press_button
     }
 
+    #[cfg_attr(
+        not(any(
+            all(test, tests_app_input_d_z),
+            target_os = "android",
+            all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")
+        )),
+        expect(dead_code, reason = "only the touch HUD drives minimap drags")
+    )]
+    pub(crate) fn note_minimap_drag(&mut self) {
+        self.minimap_drag = true;
+    }
+
+    #[cfg_attr(
+        not(any(
+            all(test, tests_app_input_d_z),
+            target_os = "android",
+            all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")
+        )),
+        expect(dead_code, reason = "only the touch HUD drives minimap drags")
+    )]
+    pub(crate) fn take_minimap_drag(&mut self) -> bool {
+        std::mem::take(&mut self.minimap_drag)
+    }
+
     pub(crate) fn begin_minimap_press(&mut self, button: MouseButton) -> bool {
         if self
             .minimap_press_button
@@ -1023,6 +1049,7 @@ impl MatchInputState {
             return false;
         }
         self.minimap_press_button = Some(button);
+        self.minimap_drag = false;
         self.selection_state.cancel_drag();
         true
     }
@@ -1037,6 +1064,7 @@ impl MatchInputState {
 
     pub(crate) fn cancel_minimap_press(&mut self) {
         self.minimap_press_button = None;
+        self.minimap_drag = false;
     }
 
     /// Deactivate683EB0/4AEAD0's drag/capture teardown: the tactical capture
@@ -1241,5 +1269,21 @@ mod pause_resync_tests {
             input.keys_held.contains(&KeyCode::ArrowUp),
             "a key still down keeps scrolling"
         );
+    }
+
+    #[test]
+    fn minimap_drag_flag_resets_across_press_lifecycle() {
+        let mut input = MatchInputState::new(Default::default());
+        assert!(!input.take_minimap_drag());
+        assert!(input.begin_minimap_press(MouseButton::Left));
+        input.note_minimap_drag();
+        assert!(input.take_minimap_drag());
+        assert!(!input.take_minimap_drag(), "consumed on first take");
+        input.note_minimap_drag();
+        input.cancel_minimap_press();
+        assert!(!input.take_minimap_drag(), "cleared on cancel");
+        input.note_minimap_drag();
+        assert!(input.begin_minimap_press(MouseButton::Left));
+        assert!(!input.take_minimap_drag(), "cleared on fresh press");
     }
 }

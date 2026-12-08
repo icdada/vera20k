@@ -15,11 +15,11 @@ mod retained_cell_hash_tests {
     fn retained_cell_targets_hash_live_dummy_coordinate_without_restamping_it() {
         let mut sim = Simulation::new();
         let mut terrain = ResolvedTerrainGrid::from_cells(0, 0, Vec::new());
-        terrain.bind_shared_cell_dummy((*sim.shared_cell_dummy).clone());
-        *sim.resolved_terrain = Some(terrain);
+        terrain.bind_shared_cell_dummy(sim.map.shared_cell_dummy.clone());
+        sim.map.resolved_terrain = Some(terrain);
         let dummy = crate::sim::world::sim_state_access::effective_shared_cell_dummy(
-            sim.resolved_terrain.as_ref(),
-            &sim.shared_cell_dummy,
+            sim.map.resolved_terrain.as_ref(),
+            &sim.map.shared_cell_dummy,
         );
         let mut entity = GameEntity::test_default(1, "FV", "Test", 10, 10);
         // Every cell is deliberately unallocated. These different requested
@@ -76,16 +76,16 @@ mod retained_cell_hash_tests {
             &mut sim.terrain_objects,
             &mut sim.houses,
             &mut sim.movement_pass_cache,
-            &mut sim.resolved_terrain,
-            &mut sim.shared_cell_dummy,
-            &mut sim.real_cell_bridge_flags_0x1180,
-            &mut sim.dynamic_terrain_cells,
-            &mut sim.ice_cracks,
+            &mut sim.map.resolved_terrain,
+            &mut sim.map.shared_cell_dummy,
+            &mut sim.map.real_cell_bridge_flags_0x1180,
+            &mut sim.map.dynamic_terrain_cells,
+            &mut sim.map.ice_cracks,
             ResolvedTerrainGrid::from_cells(2, 1, cells),
         );
         let dummy = crate::sim::world::sim_state_access::effective_shared_cell_dummy(
-            sim.resolved_terrain.as_ref(),
-            &sim.shared_cell_dummy,
+            sim.map.resolved_terrain.as_ref(),
+            &sim.map.shared_cell_dummy,
         );
         let coordinate_hashes = |sim: &Simulation| {
             dummy.stamp_coord(5, 6);
@@ -94,13 +94,13 @@ mod retained_cell_hash_tests {
             before != sim.state_hash()
         };
         assert!(coordinate_hashes(&sim));
-        let terrain = sim.resolved_terrain.as_mut().expect("installed map");
+        let terrain = sim.map.resolved_terrain.as_mut().expect("installed map");
         terrain.test_set_native_allocated_cells(&[(0, 0)]);
         assert!(
             !coordinate_hashes(&sim),
             "an unallocated cell retains nothing"
         );
-        let terrain = sim.resolved_terrain.as_mut().expect("installed map");
+        let terrain = sim.map.resolved_terrain.as_mut().expect("installed map");
         terrain.test_set_native_allocated_cells(&[(0, 0), (1, 0)]);
         let anchor = &mut terrain
             .cell_mut_for_test(1, 0)
@@ -241,24 +241,24 @@ mod playfield_authority_hash_tests {
     #[test]
     fn state_hash_includes_mutable_playfield_authority() {
         let mut baseline = Simulation::new();
-        *baseline.playfield_bounds = Some(playfield());
-        *baseline.playfield_size_height = Some(58);
+        baseline.playfield_bounds = Some(playfield());
+        baseline.playfield_size_height = Some(58);
 
         let mut changed_bounds = Simulation::new();
-        *changed_bounds.playfield_bounds = Some(PlayfieldBounds {
+        changed_bounds.playfield_bounds = Some(PlayfieldBounds {
             off_100: 5,
             ..playfield()
         });
-        *changed_bounds.playfield_size_height = Some(58);
+        changed_bounds.playfield_size_height = Some(58);
 
         let mut changed_size_height = Simulation::new();
-        *changed_size_height.playfield_bounds = Some(playfield());
-        *changed_size_height.playfield_size_height = Some(59);
+        changed_size_height.playfield_bounds = Some(playfield());
+        changed_size_height.playfield_size_height = Some(59);
 
         let mut changed_revision = Simulation::new();
-        *changed_revision.playfield_bounds = Some(playfield());
-        *changed_revision.playfield_size_height = Some(58);
-        *changed_revision.playfield_revision = 1;
+        changed_revision.playfield_bounds = Some(playfield());
+        changed_revision.playfield_size_height = Some(58);
+        changed_revision.playfield_revision = 1;
 
         assert_ne!(baseline.state_hash(), changed_bounds.state_hash());
         assert_ne!(baseline.state_hash(), changed_size_height.state_hash());
@@ -391,8 +391,8 @@ mod shared_dummy_bridge_hash_tests {
     fn gsi_04_01_hashes_dummy_bridge_bits_without_retained_projectile() {
         let sim = Simulation::new();
         let dummy = crate::sim::world::sim_state_access::effective_shared_cell_dummy(
-            sim.resolved_terrain.as_ref(),
-            &sim.shared_cell_dummy,
+            sim.map.resolved_terrain.as_ref(),
+            &sim.map.shared_cell_dummy,
         );
         let clear_hash = sim.state_hash();
 
@@ -416,8 +416,8 @@ mod shared_dummy_bridge_hash_tests {
         use crate::map::cell_index::NativeCellIdentity;
         let sim = Simulation::new();
         let dummy = crate::sim::world::sim_state_access::effective_shared_cell_dummy(
-            sim.resolved_terrain.as_ref(),
-            &sim.shared_cell_dummy,
+            sim.map.resolved_terrain.as_ref(),
+            &sim.map.shared_cell_dummy,
         );
         let baseline = sim.state_hash();
         dummy.write_raw_flags(0x10000);
@@ -443,18 +443,23 @@ mod shared_dummy_bridge_hash_tests {
             &mut sim.terrain_objects,
             &mut sim.houses,
             &mut sim.movement_pass_cache,
-            &mut sim.resolved_terrain,
-            &mut sim.shared_cell_dummy,
-            &mut sim.real_cell_bridge_flags_0x1180,
-            &mut sim.dynamic_terrain_cells,
-            &mut sim.ice_cracks,
+            &mut sim.map.resolved_terrain,
+            &mut sim.map.shared_cell_dummy,
+            &mut sim.map.real_cell_bridge_flags_0x1180,
+            &mut sim.map.dynamic_terrain_cells,
+            &mut sim.map.ice_cracks,
             ResolvedTerrainGrid::from_cells(0, 0, Vec::new()),
         );
         let dummy = crate::sim::world::sim_state_access::effective_shared_cell_dummy(
-            sim.resolved_terrain.as_ref(),
-            &sim.shared_cell_dummy,
+            sim.map.resolved_terrain.as_ref(),
+            &sim.map.shared_cell_dummy,
         );
-        let terrain_dummy = sim.resolved_terrain.as_ref().unwrap().shared_cell_dummy();
+        let terrain_dummy = sim
+            .map
+            .resolved_terrain
+            .as_ref()
+            .unwrap()
+            .shared_cell_dummy();
         assert!(
             dummy.same_identity(&terrain_dummy),
             "the hash authority must be the dummy bound into production terrain"
@@ -467,8 +472,8 @@ mod shared_dummy_bridge_hash_tests {
             &sim.substrate.occupancy,
             &sim.substrate.entities,
             &sim.interner,
-            sim.resolved_terrain.as_ref(),
-            sim.overlay_grid.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
+            sim.map.overlay_grid.as_ref(),
             &rules,
         )
         .unwrap()
@@ -490,8 +495,8 @@ mod shared_dummy_bridge_hash_tests {
             &sim.substrate.occupancy,
             &sim.substrate.entities,
             &sim.interner,
-            sim.resolved_terrain.as_ref(),
-            sim.overlay_grid.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
+            sim.map.overlay_grid.as_ref(),
             &rules,
         )
         .unwrap()
@@ -570,21 +575,21 @@ mod overlay_grid_hash_tests {
     fn gsi_04_09_empty_overlay_raw_data_changes_state_hash() {
         let mut sim_a = Simulation::new();
         let mut sim_b = Simulation::new();
-        *sim_a.overlay_grid = Some(OverlayGrid::from_overlay_packs(
+        sim_a.map.overlay_grid = Some(OverlayGrid::from_overlay_packs(
             &[],
             &OverlayDataPack::from_cells([]),
             2,
             2,
         ));
-        *sim_b.overlay_grid = Some(OverlayGrid::from_overlay_packs(
+        sim_b.map.overlay_grid = Some(OverlayGrid::from_overlay_packs(
             &[],
             &OverlayDataPack::from_cells([(1, 1, 42)]),
             2,
             2,
         ));
 
-        let a = sim_a.overlay_grid.as_ref().expect("overlay grid A");
-        let b = sim_b.overlay_grid.as_ref().expect("overlay grid B");
+        let a = sim_a.map.overlay_grid.as_ref().expect("overlay grid A");
+        let b = sim_b.map.overlay_grid.as_ref().expect("overlay grid B");
         assert_eq!(a.cell(1, 1).overlay_id, None);
         assert_eq!(b.cell(1, 1).overlay_id, None);
         assert_eq!(a.cell(1, 1).overlay_data, 0);
@@ -599,7 +604,7 @@ mod overlay_grid_hash_tests {
         let cells = vec![(-1, 0), (1, 2), (-1, 0), (-1, 0)];
         let mut sim_a = Simulation::new();
         let mut sim_b = Simulation::new();
-        *sim_a.overlay_grid = Some(OverlayGrid::from_finalized_map_payload(
+        sim_a.map.overlay_grid = Some(OverlayGrid::from_finalized_map_payload(
             crate::map::authored_overlay::FinalizedOverlayPayload::from_cells_for_test(
                 2,
                 2,
@@ -607,7 +612,7 @@ mod overlay_grid_hash_tests {
                 vec![0, 1, 0, 0],
             ),
         ));
-        *sim_b.overlay_grid = Some(OverlayGrid::from_finalized_map_payload(
+        sim_b.map.overlay_grid = Some(OverlayGrid::from_finalized_map_payload(
             crate::map::authored_overlay::FinalizedOverlayPayload::from_cells_for_test(
                 2,
                 2,
@@ -619,8 +624,8 @@ mod overlay_grid_hash_tests {
         for y in 0..2 {
             for x in 0..2 {
                 assert_eq!(
-                    sim_a.overlay_grid.as_ref().expect("A").cell(x, y),
-                    sim_b.overlay_grid.as_ref().expect("B").cell(x, y)
+                    sim_a.map.overlay_grid.as_ref().expect("A").cell(x, y),
+                    sim_b.map.overlay_grid.as_ref().expect("B").cell(x, y)
                 );
             }
         }
@@ -630,10 +635,10 @@ mod overlay_grid_hash_tests {
     #[test]
     fn a_new_grid_hashes_like_a_finalized_all_zero_wall_plane() {
         let mut fresh = Simulation::new();
-        *fresh.overlay_grid = Some(OverlayGrid::new(2, 2));
+        fresh.map.overlay_grid = Some(OverlayGrid::new(2, 2));
 
         let mut finalized = Simulation::new();
-        *finalized.overlay_grid = Some(OverlayGrid::from_finalized_map_payload(
+        finalized.map.overlay_grid = Some(OverlayGrid::from_finalized_map_payload(
             crate::map::authored_overlay::FinalizedOverlayPayload::from_cells_for_test(
                 2,
                 2,
@@ -799,9 +804,25 @@ mod lifecycle_hash_tests {
             assert_entity_mutation_changes_hash(|entity| {
                 entity.set_in_playfield(!entity.in_playfield());
             });
-            assert_entity_mutation_changes_hash(|entity| {
-                entity.passive_scan.timer_mut_for_test().arm(7, 12);
-            });
+            {
+                let mut mutated = Simulation::new();
+                mutated.substrate.entities.insert(GameEntity::test_default(
+                    1,
+                    "E1",
+                    "Americans",
+                    5,
+                    5,
+                ));
+                let before = mutated.state_hash();
+                mutated
+                    .substrate
+                    .entities
+                    .passive_scan_mut_for_test(1)
+                    .unwrap()
+                    .timer_mut_for_test()
+                    .arm(7, 12);
+                assert_ne!(mutated.state_hash(), before);
+            }
         }
         {
             let mut empty = Simulation::new();
@@ -1251,10 +1272,15 @@ mod state_hash_field_tests {
         let mut sim_a = Simulation::new();
         let mut sim_b = Simulation::new();
         let entity_a = GameEntity::test_default(1, "GTNK", "Americans", 10, 10);
-        let mut entity_b = entity_a.clone();
-        entity_b.mover_facts.set_drive_accelerates_for_test(false);
+        let entity_b = entity_a.clone();
         sim_a.substrate.entities.insert(entity_a);
         sim_b.substrate.entities.insert(entity_b);
+        sim_b
+            .substrate
+            .entities
+            .mover_facts_mut_for_test(1)
+            .unwrap()
+            .set_drive_accelerates_for_test(false);
 
         assert_ne!(sim_a.state_hash(), sim_b.state_hash());
     }
@@ -1651,7 +1677,7 @@ mod particle_hash_tests {
             &mut sim.lifecycle_test_events,
             &mut sim.projectiles,
             &mut sim.waves,
-            sim.smudge_grid.as_ref(),
+            sim.map.smudge_grid.as_ref(),
             system,
         );
         sim.state_hash()
@@ -1683,7 +1709,7 @@ mod particle_hash_tests {
             &mut sim.lifecycle_test_events,
             &mut sim.projectiles,
             &mut sim.waves,
-            sim.smudge_grid.as_ref(),
+            sim.map.smudge_grid.as_ref(),
             system,
         );
         sim.state_hash()
@@ -1892,10 +1918,10 @@ mod building_anim_slot_hash_tests {
             &mut sim.projectiles,
             &mut sim.waves,
             &mut sim.expiry_listeners,
-            &mut sim.resolved_terrain,
-            &sim.shared_cell_dummy,
-            &mut sim.overlay_grid,
-            &mut sim.smudge_grid,
+            &mut sim.map.resolved_terrain,
+            &sim.map.shared_cell_dummy,
+            &mut sim.map.overlay_grid,
+            &mut sim.map.smudge_grid,
             &mut sim.dirty_cells,
             &sim.power_states,
             &mut sim.alpha_shapes,
@@ -2117,7 +2143,7 @@ mod infantry_hash_tests {
         let mut sim = Simulation::new();
         // Native Scenario load reseeds its stream to zero. Isolate this
         // retained Foot state from that established load-time RNG change.
-        *sim.scenario_rng = crate::sim::rng::SimRng::new(0);
+        sim.scenario_rng = crate::sim::rng::SimRng::new(0);
         let actor = hash_entity(&mut sim.interner, EntityCategory::Infantry);
         sim.substrate.entities.insert(actor);
         let clear_hash = sim.state_hash();
@@ -2176,7 +2202,7 @@ mod infantry_hash_tests {
             (EntityCategory::Aircraft, "ORCA"),
         ] {
             let mut sim = Simulation::new();
-            *sim.scenario_rng = crate::sim::rng::SimRng::new(0);
+            sim.scenario_rng = crate::sim::rng::SimRng::new(0);
             let owner = sim.interner.intern("Allies");
             let type_ref = sim.interner.intern(type_name);
             sim.substrate
@@ -2239,7 +2265,7 @@ mod infantry_hash_tests {
         // Scenario deserialization deliberately reseeds to0. Start this
         // retained-byte fixture at that same state so its full-hash assertion
         // isolates persistence, not the intentionally changed RNG future.
-        *sim.scenario_rng = crate::sim::rng::SimRng::new(0);
+        sim.scenario_rng = crate::sim::rng::SimRng::new(0);
         let actor = hash_entity(&mut sim.interner, EntityCategory::Infantry);
         assert_eq!(actor.navigation.path_runtime().scold_latch_raw(), 0);
         sim.substrate.entities.insert(actor);
@@ -2296,9 +2322,9 @@ mod smudge_hash_tests {
     #[test]
     fn hash_changes_when_smudge_placed() {
         let mut sim = Simulation::new();
-        *sim.smudge_grid = Some(SmudgeGrid::new(8, 8));
+        sim.map.smudge_grid = Some(SmudgeGrid::new(8, 8));
         let h0 = sim.state_hash();
-        if let Some(grid) = sim.smudge_grid.as_mut() {
+        if let Some(grid) = sim.map.smudge_grid.as_mut() {
             grid.test_force_set(
                 2,
                 3,
@@ -2335,8 +2361,8 @@ mod bridge_state_hash_tests {
         record.bridge_kind = BridgeRecordKind::Low;
         state_b.test_set_endpoint_records(vec![record]);
 
-        *sim_a.bridge_state = Some(state_a);
-        *sim_b.bridge_state = Some(state_b);
+        sim_a.map.bridge_state = Some(state_a);
+        sim_b.map.bridge_state = Some(state_b);
 
         assert_ne!(
             sim_a.state_hash(),
@@ -2633,26 +2659,26 @@ mod bridge161_hash_projection_tests {
                 }
             }
             LocomotorRuntimePayload::Jumpjet(state) => {
-                *state = match field {
-                    0 => state.clone().with_destination_for_test(coord),
-                    1 => state.clone().with_moving_for_test(true),
-                    2 => state.clone().with_phase_for_test(2),
+                **state = match field {
+                    0 => state.as_ref().clone().with_destination_for_test(coord),
+                    1 => state.as_ref().clone().with_moving_for_test(true),
+                    2 => state.as_ref().clone().with_phase_for_test(2),
                     3 => {
                         let mut flight = state.flight();
                         flight.set_target_height_for_test(7);
-                        state.clone().with_flight_for_test(flight)
+                        state.as_ref().clone().with_flight_for_test(flight)
                     }
                     4 => {
                         let mut flight = state.flight();
                         flight.set_current_speed_bits_for_test(1.0f64.to_bits());
-                        state.clone().with_flight_for_test(flight)
+                        state.as_ref().clone().with_flight_for_test(flight)
                     }
                     5 => {
                         let mut params = state.params();
                         params.set_speed_for_test(99);
-                        state.clone().with_params_for_test(params)
+                        state.as_ref().clone().with_params_for_test(params)
                     }
-                    6 => state.clone().with_landing_latched_for_test(true),
+                    6 => state.as_ref().clone().with_landing_latched_for_test(true),
                     _ => unreachable!(),
                 };
             }
@@ -2718,11 +2744,11 @@ mod dynamic_terrain_hash_tests {
                 &mut sim.terrain_objects,
                 &mut sim.houses,
                 &mut sim.movement_pass_cache,
-                &mut sim.resolved_terrain,
-                &mut sim.shared_cell_dummy,
-                &mut sim.real_cell_bridge_flags_0x1180,
-                &mut sim.dynamic_terrain_cells,
-                &mut sim.ice_cracks,
+                &mut sim.map.resolved_terrain,
+                &mut sim.map.shared_cell_dummy,
+                &mut sim.map.real_cell_bridge_flags_0x1180,
+                &mut sim.map.dynamic_terrain_cells,
+                &mut sim.map.ice_cracks,
                 ResolvedTerrainGrid::from_cells(
                     4,
                     4,

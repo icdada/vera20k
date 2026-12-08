@@ -52,7 +52,7 @@ pub(crate) fn own_bombed_tank(patch: &str) -> Option<BombScene> {
         .unwrap();
     assert!(
         !bomb_detonate_action(
-            &sim.substrate.entities,
+            &sim.bombs,
             &sim.interner,
             &sim.session,
             &sim.houses,
@@ -93,18 +93,14 @@ impl BombScene {
     }
 
     pub(crate) fn armed(&self) -> bool {
-        self.sim
-            .substrate
-            .entities
-            .get(self.tank)
-            .is_some_and(|tank| tank.bomb().is_some())
+        self.sim.bombs.has_bomb(self.tank)
     }
 
     /// The player's click on the lone selected tank over itself: the
     /// DETONATE event the input layer sends.
     pub(crate) fn click_detonate(&mut self) {
         let record = encode_detonate_record(
-            &self.sim.substrate.entities,
+            &self.sim.bombs,
             &self.sim.session,
             &self.sim.houses,
             self.tank,
@@ -132,12 +128,13 @@ impl BombScene {
 /// Detonate over itself, and the click's DETONATE event sets the bomb off at
 /// once, long before its 450-frame fuse: IvanDamage 450 destroys it.
 #[test]
+#[ignore = "slow; CI runs it"]
 fn a_player_detonates_a_timed_bomb_on_click() {
     let Some(mut scene) = own_bombed_tank("[CombatDamage]\nCanDetonateTimeBomb=yes\n") else {
         return;
     };
     assert!(bomb_detonate_action(
-        &scene.sim.substrate.entities,
+        &scene.sim.bombs,
         &scene.sim.interner,
         &scene.sim.session,
         &scene.sim.houses,
@@ -153,13 +150,14 @@ fn a_player_detonates_a_timed_bomb_on_click() {
 /// Retail's `CanDetonateTimeBomb=no` offers no Detonate, so the bomb waits
 /// for its fuse.
 #[test]
+#[ignore = "slow; CI runs it"]
 fn retail_rules_offer_no_detonate() {
     let Some(scene) = own_bombed_tank("") else {
         return;
     };
     assert!(!scene.rules.combat_damage.can_detonate_time_bomb);
     assert!(!bomb_detonate_action(
-        &scene.sim.substrate.entities,
+        &scene.sim.bombs,
         &scene.sim.interner,
         &scene.sim.session,
         &scene.sim.houses,
@@ -172,6 +170,7 @@ fn retail_rules_offer_no_detonate() {
 /// the planting weapon's `IvanBomb.CanDetonateTimeBomb=yes` offers Detonate
 /// over retail's Rules `no`.
 #[test]
+#[ignore = "slow; CI runs it"]
 fn the_planting_weapons_key_offers_detonate() {
     let _ares = crate::rules::ares_switch::read_ares_way(true);
     let Some(mut scene) = own_bombed_tank("[IvanBomber]\nIvanBomb.CanDetonateTimeBomb=yes\n")
@@ -180,7 +179,7 @@ fn the_planting_weapons_key_offers_detonate() {
     };
     assert!(!scene.rules.combat_damage.can_detonate_time_bomb);
     assert!(bomb_detonate_action(
-        &scene.sim.substrate.entities,
+        &scene.sim.bombs,
         &scene.sim.interner,
         &scene.sim.session,
         &scene.sim.houses,
@@ -207,7 +206,7 @@ fn online_only_the_bombs_house_detonates_it() {
     scene.sim.change_owner(scene.tank, russians);
     let detonate = Command::SynchronizedRecord {
         record: encode_detonate_record(
-            &scene.sim.substrate.entities,
+            &scene.sim.bombs,
             &scene.sim.session,
             &scene.sim.houses,
             scene.tank,

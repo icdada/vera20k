@@ -162,13 +162,13 @@ fn fixture(rules: &RuleSet, input: &Value) -> (Simulation, BTreeSet<(u16, u16)>)
     let mut sim = Simulation::with_seed(input["seed"].as_u64().unwrap());
     intern_rule_type_ids(&mut sim.interner, rules);
     resolve_type_handles(&mut sim.interner, &mut sim.rule_handles, rules);
-    *sim.metallic_debris = rules
+    sim.metallic_debris = rules
         .general
         .metallic_debris
         .iter()
         .map(|name| sim.interner.intern(name))
         .collect();
-    *sim.bridge_explosions = rules
+    sim.bridge_explosions = rules
         .bridge_rules
         .explosions
         .iter()
@@ -188,11 +188,11 @@ fn fixture(rules: &RuleSet, input: &Value) -> (Simulation, BTreeSet<(u16, u16)>)
         &mut sim.terrain_objects,
         &mut sim.houses,
         &mut sim.movement_pass_cache,
-        &mut sim.resolved_terrain,
-        &mut sim.shared_cell_dummy,
-        &mut sim.real_cell_bridge_flags_0x1180,
-        &mut sim.dynamic_terrain_cells,
-        &mut sim.ice_cracks,
+        &mut sim.map.resolved_terrain,
+        &mut sim.map.shared_cell_dummy,
+        &mut sim.map.real_cell_bridge_flags_0x1180,
+        &mut sim.map.dynamic_terrain_cells,
+        &mut sim.map.ice_cracks,
         terrain,
     );
     let x = input["cell"][0].as_i64().unwrap() as i16 as u16;
@@ -201,6 +201,7 @@ fn fixture(rules: &RuleSet, input: &Value) -> (Simulation, BTreeSet<(u16, u16)>)
 }
 
 #[test]
+#[ignore = "slow; CI runs it"]
 fn retail_bridge_debris_matches_original_producer_and_constructor_rng() {
     let corpus = native();
     let Some(rules) = retail_rules(&corpus) else {
@@ -246,10 +247,10 @@ fn retail_bridge_debris_matches_original_producer_and_constructor_rng() {
             &mut sim.sound_events,
             &mut sim.projectiles,
             &mut sim.waves,
-            &mut sim.resolved_terrain,
-            &sim.shared_cell_dummy,
-            &mut sim.overlay_grid,
-            &mut sim.smudge_grid,
+            &mut sim.map.resolved_terrain,
+            &sim.map.shared_cell_dummy,
+            &mut sim.map.overlay_grid,
+            &mut sim.map.smudge_grid,
             &sim.bridge_explosions,
             &sim.metallic_debris,
             &mut sim.dirty_cells,

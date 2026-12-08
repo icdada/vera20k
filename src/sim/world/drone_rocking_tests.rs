@@ -100,7 +100,7 @@ impl DroneScene {
         {
             let (rx, ry, facing) = if let Some(input) = native {
                 let prior = &input["actor_admissions"][index];
-                *sim.native_unique_ids = Some(
+                sim.native_unique_ids = Some(
                     crate::sim::native_identity::NativeUniqueIdCursor::test_at_current_value(
                         (prior["native_id"].as_u64().unwrap() as u32).wrapping_sub(1),
                     ),
@@ -146,7 +146,7 @@ impl DroneScene {
                 &sim.local_commands,
                 &sim.dispatch_reserved_slots,
                 &mut sim.frame_command_admissions,
-                *sim.replaying_recorded_commands,
+                sim.replaying_recorded_commands,
                 CommandEnvelope::new(
                     owner,
                     1,
@@ -589,20 +589,20 @@ fn stock_terror_drone_internal_restore_keeps_rock_and_restarts_its_bite_timer() 
         .sim;
     // Explicit process-stream continuation input for this internal Rust
     // state test; no app/native SaveGame or RNG persistence claim.
-    *loaded.scenario_rng = (*scene.sim.scenario_rng).clone();
-    *loaded.main_rng = (*scene.sim.main_rng).clone();
-    *loaded.mapgen_rng = (*scene.sim.mapgen_rng).clone();
+    loaded.scenario_rng = scene.sim.scenario_rng.clone();
+    loaded.main_rng = scene.sim.main_rng.clone();
+    loaded.mapgen_rng = scene.sim.mapgen_rng.clone();
     loaded.restore_after_snapshot_load().unwrap();
     rebuild_caches_after_load(
         &mut loaded.interner,
         &loaded.terrain_objects,
-        &mut loaded.resolved_terrain,
-        &loaded.shared_cell_dummy,
+        &mut loaded.map.resolved_terrain,
+        &loaded.map.shared_cell_dummy,
         &mut loaded.bridge_explosions,
         &mut loaded.metallic_debris,
         &mut loaded.terrain_speed_config,
-        (*scene.sim.resolved_terrain).clone().unwrap(),
-        (*scene.sim.terrain_speed_config).clone(),
+        scene.sim.map.resolved_terrain.clone().unwrap(),
+        scene.sim.terrain_speed_config.clone(),
         &scene.rules,
     );
     resolve_type_handles(&mut loaded.interner, &mut loaded.rule_handles, &scene.rules);
@@ -610,12 +610,12 @@ fn stock_terror_drone_internal_restore_keeps_rock_and_restarts_its_bite_timer() 
         loaded.playfield_bounds(),
         &loaded.substrate.entities,
         &loaded.interner,
-        &mut loaded.zone_grid,
-        &mut loaded.path_grid,
-        &mut loaded.structure_navigation_cells,
-        loaded.resolved_terrain.as_ref(),
-        loaded.bridge_state.as_ref(),
-        loaded.overlay_grid.as_ref(),
+        &mut loaded.map.zone_grid,
+        &mut loaded.map.path_grid,
+        &mut loaded.map.structure_navigation_cells,
+        loaded.map.resolved_terrain.as_ref(),
+        loaded.map.bridge_state.as_ref(),
+        loaded.map.overlay_grid.as_ref(),
         &scene.rules
     ));
     scene.sim = loaded;
@@ -916,7 +916,7 @@ fn stock_drone_monotonic_bites_match_native_state_rng_spark_births_and_flh() {
     assert!(parasite_can_infect(
         &scene.sim.substrate.entities,
         &scene.sim.interner,
-        scene.sim.resolved_terrain.as_ref(),
+        scene.sim.map.resolved_terrain.as_ref(),
         scene.drone,
         Some(scene.tank),
         &scene.rules
@@ -936,14 +936,14 @@ fn stock_drone_monotonic_bites_match_native_state_rng_spark_births_and_flh() {
         );
     }
     let rows = corpus["rows"].as_array().unwrap();
-    *scene.sim.native_unique_ids = Some(NativeUniqueIdCursor::test_at_current_value(
+    scene.sim.native_unique_ids = Some(NativeUniqueIdCursor::test_at_current_value(
         initial["native_cursor"].as_u64().unwrap() as u32,
     ));
-    *scene.sim.main_rng =
+    scene.sim.main_rng =
         SimRng::from_native_state_hex_for_test(rows[0]["rng_before"]["main"].as_str().unwrap());
-    *scene.sim.scenario_rng =
+    scene.sim.scenario_rng =
         SimRng::from_native_state_hex_for_test(rows[0]["rng_before"]["scenario"].as_str().unwrap());
-    *scene.sim.mapgen_rng =
+    scene.sim.mapgen_rng =
         SimRng::from_native_state_hex_for_test(rows[0]["rng_before"]["mapgen"].as_str().unwrap());
     let mut compared = 0;
     for frame in 0..=corpus["visits_end"].as_u64().unwrap() as u32 {
@@ -1051,7 +1051,7 @@ fn stock_drone_monotonic_bites_match_native_state_rng_spark_births_and_flh() {
                 &scene.sim.substrate.entities,
                 &scene.sim.interner,
                 &scene.sim.terrain_objects,
-                scene.sim.resolved_terrain.as_ref(),
+                scene.sim.map.resolved_terrain.as_ref(),
                 scene.sim.session.binary_frame(),
                 &scene.rules,
                 &crate::sim::combat::fire_coord::FireSource::of_entity(target),

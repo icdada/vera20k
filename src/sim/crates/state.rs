@@ -59,15 +59,6 @@ impl Default for CrateAuthority {
 }
 
 impl CrateAuthority {
-    /// Map no-init565190 follows MouseLoad's raw read and empties every slot,
-    /// including ghosts, without pausing/rebasing any of its three timer words.
-    pub(in crate::sim) fn reset_coordinates_after_user_load(&mut self) {
-        for slot in &mut self.slots {
-            slot.cell_x = 0;
-            slot.cell_y = 0;
-        }
-    }
-
     pub(super) fn first_empty_index(&self) -> Option<usize> {
         self.slots.iter().position(|slot| slot.is_empty())
     }
@@ -355,7 +346,7 @@ mod tests {
                 &baseline.projectiles,
                 &baseline.waves,
                 &baseline.houses,
-                baseline.smudge_grid.as_ref(),
+                baseline.map.smudge_grid.as_ref(),
                 baseline.session.binary_frame()
             )
             .expect("baseline checksum"),
@@ -372,7 +363,7 @@ mod tests {
                 &changed.projectiles,
                 &changed.waves,
                 &changed.houses,
-                changed.smudge_grid.as_ref(),
+                changed.map.smudge_grid.as_ref(),
                 changed.session.binary_frame()
             )
             .expect("changed checksum")

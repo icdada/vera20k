@@ -162,7 +162,7 @@ impl PaidHead {
             {
                 break;
             }
-            let session = &mut *sim.session;
+            let session = &mut sim.session;
             session.set_binary_frame_for_test(session.binary_frame().wrapping_add(1));
             production::step_factories(
                 &mut sim.production,
@@ -184,11 +184,11 @@ impl PaidHead {
         let type_id = sim.interner.get("E2").unwrap();
         // All fixture constructors/payments precede this recorded boundary.
         // Streams are installed once and retained through every measured phase.
-        *sim.main_rng =
+        sim.main_rng =
             SimRng::from_native_state_hex_for_test(row["rng_before"]["main"].as_str().unwrap());
-        *sim.scenario_rng =
+        sim.scenario_rng =
             SimRng::from_native_state_hex_for_test(row["rng_before"]["scenario"].as_str().unwrap());
-        *sim.mapgen_rng =
+        sim.mapgen_rng =
             SimRng::from_native_state_hex_for_test(row["rng_before"]["mapgen"].as_str().unwrap());
         Some(Self {
             runtime,
@@ -352,12 +352,14 @@ impl PaidHead {
             "original_start_next_queued" => {
                 let next_id = sim.next_stable_object_id();
                 factory_lifecycle::start_next_queued(
-                    sim,
+                    &mut sim.substrate.call_follow_ups,
+                    &sim.interner,
+                    &mut sim.production,
                     rules,
                     self.owner,
                     CATEGORY,
-                    &mut FrameEffects::default(),
                 );
+                sim.apply_call_follow_ups(rules, &mut FrameEffects::default());
                 let successor = sim
                     .production
                     .factories()

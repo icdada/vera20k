@@ -30,10 +30,9 @@ fn categories() -> [(ObjectCategory, &'static str); 4] {
 }
 
 fn supply_rng(sim: &mut Simulation, states: &Value) {
-    *sim.scenario_rng =
-        SimRng::from_native_state_hex_for_test(states["scenario"].as_str().unwrap());
-    *sim.main_rng = SimRng::from_native_state_hex_for_test(states["main"].as_str().unwrap());
-    *sim.mapgen_rng = SimRng::from_native_state_hex_for_test(states["mapgen"].as_str().unwrap());
+    sim.scenario_rng = SimRng::from_native_state_hex_for_test(states["scenario"].as_str().unwrap());
+    sim.main_rng = SimRng::from_native_state_hex_for_test(states["main"].as_str().unwrap());
+    sim.mapgen_rng = SimRng::from_native_state_hex_for_test(states["mapgen"].as_str().unwrap());
 }
 
 fn assert_rng(sim: &Simulation, states: &Value) {
@@ -104,7 +103,7 @@ fn build_type_events_match_native_house_selection_persistence_and_rng() {
                 &sim.session,
                 &sim.team_script_vm,
                 &sim.houses,
-                sim.resolved_terrain.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
                 &sim.power_states,
                 &mut sim.trigger_runtime,
                 0,
@@ -247,7 +246,7 @@ fn build_type_event_latches_before_elapsed_time_as_in_native_register_history() 
             &mut sim.scenario_rng,
             &sim.team_script_vm,
             &sim.houses,
-            sim.resolved_terrain.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
             &sim.power_states,
             &mut sim.trigger_runtime,
             live,
@@ -347,6 +346,7 @@ fn building_discovery_updates_last_type_only_after_admission_outside_init() {
 }
 
 #[test]
+#[ignore = "slow; CI runs it"]
 fn build_type_retail_all07_placement_reaches_house_poll_and_eva_once() {
     use crate::map::map_file::MapFile;
     use crate::rules::{

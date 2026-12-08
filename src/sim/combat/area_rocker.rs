@@ -227,6 +227,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "slow; CI runs it"]
     fn area_rocker_arguments_and_retained_words_match_original() {
         let corpus: Value = serde_json::from_str(crate::test_fixture::text(
             "tools/projectile_oracle/area_rocker.json",
@@ -278,6 +279,7 @@ mod tests {
             crate::sim::world::intern_rule_type_ids(&mut world.interner, &rules);
             world.resolve_type_handles(&rules);
             for cell in world
+                .map
                 .resolved_terrain
                 .as_mut()
                 .unwrap()
@@ -299,7 +301,7 @@ mod tests {
                     )
                     .unwrap();
                 let entity = world.substrate.entities.get(id).unwrap();
-                let p = ground_pose::object_location(entity, world.resolved_terrain.as_ref());
+                let p = ground_pose::object_location(entity, world.map.resolved_terrain.as_ref());
                 assert_eq!([p.x, p.y, p.z], xyz(&resident["position"]));
                 assert_eq!(
                     u64::from(entity.body_facing_current(world.session.binary_frame())),
@@ -351,12 +353,12 @@ mod tests {
                 )
                 .unwrap()
             );
-            *world.main_rng =
+            world.main_rng =
                 SimRng::from_native_state_hex_for_test(row["rng_before"]["main"].as_str().unwrap());
-            *world.scenario_rng = SimRng::from_native_state_hex_for_test(
+            world.scenario_rng = SimRng::from_native_state_hex_for_test(
                 row["rng_before"]["scenario"].as_str().unwrap(),
             );
-            *world.mapgen_rng = SimRng::from_native_state_hex_for_test(
+            world.mapgen_rng = SimRng::from_native_state_hex_for_test(
                 row["rng_before"]["mapgen"].as_str().unwrap(),
             );
             CALLS.with_borrow_mut(|capture| *capture = Some(Vec::new()));
@@ -376,8 +378,8 @@ mod tests {
                 &world.substrate.occupancy,
                 &mut world.substrate.entities,
                 &world.interner,
-                world.resolved_terrain.as_ref(),
-                &world.shared_cell_dummy,
+                world.map.resolved_terrain.as_ref(),
+                &world.map.shared_cell_dummy,
                 world.session.binary_frame(),
                 &rules,
                 &warhead,
@@ -470,8 +472,8 @@ mod tests {
             &world.substrate.occupancy,
             &mut world.substrate.entities,
             &world.interner,
-            world.resolved_terrain.as_ref(),
-            &world.shared_cell_dummy,
+            world.map.resolved_terrain.as_ref(),
+            &world.map.shared_cell_dummy,
             world.session.binary_frame(),
             &rules,
             rules.warhead("BlimpHE").unwrap(),
@@ -533,8 +535,8 @@ mod tests {
             &world.substrate.occupancy,
             &mut world.substrate.entities,
             &world.interner,
-            world.resolved_terrain.as_ref(),
-            &world.shared_cell_dummy,
+            world.map.resolved_terrain.as_ref(),
+            &world.map.shared_cell_dummy,
             world.session.binary_frame(),
             &rules,
             rules.warhead("BlimpHE").unwrap(),
@@ -587,8 +589,8 @@ mod tests {
             &world.substrate.occupancy,
             &mut world.substrate.entities,
             &world.interner,
-            world.resolved_terrain.as_ref(),
-            &world.shared_cell_dummy,
+            world.map.resolved_terrain.as_ref(),
+            &world.map.shared_cell_dummy,
             world.session.binary_frame(),
             &rules,
             rules.warhead("BlimpHE").unwrap(),
@@ -614,8 +616,8 @@ mod tests {
             &world.substrate.occupancy,
             &mut world.substrate.entities,
             &world.interner,
-            world.resolved_terrain.as_ref(),
-            &world.shared_cell_dummy,
+            world.map.resolved_terrain.as_ref(),
+            &world.map.shared_cell_dummy,
             world.session.binary_frame(),
             &rules,
             rules.warhead("AP").unwrap(),
@@ -627,8 +629,8 @@ mod tests {
             &world.substrate.occupancy,
             &mut world.substrate.entities,
             &world.interner,
-            world.resolved_terrain.as_ref(),
-            &world.shared_cell_dummy,
+            world.map.resolved_terrain.as_ref(),
+            &world.map.shared_cell_dummy,
             world.session.binary_frame(),
             &rules,
             rules.warhead("BlimpHE").unwrap(),
@@ -689,8 +691,8 @@ mod tests {
             &world.substrate.occupancy,
             &mut world.substrate.entities,
             &world.interner,
-            world.resolved_terrain.as_ref(),
-            &world.shared_cell_dummy,
+            world.map.resolved_terrain.as_ref(),
+            &world.map.shared_cell_dummy,
             world.session.binary_frame(),
             &rules,
             rules.warhead("BlimpHE").unwrap(),
@@ -719,8 +721,8 @@ mod tests {
             &world.substrate.occupancy,
             &mut world.substrate.entities,
             &world.interner,
-            world.resolved_terrain.as_ref(),
-            &world.shared_cell_dummy,
+            world.map.resolved_terrain.as_ref(),
+            &world.map.shared_cell_dummy,
             world.session.binary_frame(),
             &rules,
             rules.warhead("BlimpHE").unwrap(),

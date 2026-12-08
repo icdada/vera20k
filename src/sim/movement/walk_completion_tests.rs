@@ -169,7 +169,7 @@ fn completed_corner_keeps_heading_until_next_head_is_accepted() {
             id,
             &sim.substrate.occupancy,
             &mut sim.substrate.raw_cell_occupation,
-            sim.resolved_terrain.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
             None,
             Some(&rules),
             &sim.interner,
@@ -408,7 +408,7 @@ fn paid_walk_world_scold_tails_match_original_boundaries() {
         // After the actor interns its owner, whom the arrival's sight
         // border resolves.
         let mut sim = Simulation::new();
-        *sim.interner = crate::sim::intern::test_interner();
+        sim.interner = crate::sim::intern::test_interner();
         actor.set_category_for_test(EntityCategory::Infantry);
         actor.locomotor = Some(LocomotorState::for_test_kind(LocomotorKind::Walk));
         actor
@@ -455,11 +455,11 @@ fn paid_walk_world_scold_tails_match_original_boundaries() {
                 &sim.fog,
                 &mut sim.lifecycle_test_events,
                 &mut sim.houses,
-                &mut sim.zone_grid,
-                &mut sim.path_grid,
-                &sim.structure_navigation_cells,
-                &mut sim.resolved_terrain,
-                &mut sim.overlay_grid,
+                &mut sim.map.zone_grid,
+                &mut sim.map.path_grid,
+                &sim.map.structure_navigation_cells,
+                &mut sim.map.resolved_terrain,
+                &mut sim.map.overlay_grid,
                 &mut sim.power_states,
                 &sim.trigger_runtime,
                 1,

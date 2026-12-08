@@ -44,7 +44,7 @@ fn consequence_rules() -> RuleSet {
 
 fn consequence_world() -> (Simulation, u64, u64) {
     let mut sim = Simulation::with_seed(17);
-    *sim.input_delay_ticks = 0;
+    sim.input_delay_ticks = 0;
     let attacker = sim.substrate.allocate_stable_id();
     let victim = sim.substrate.allocate_stable_id();
     for (id, kind, owner, rx, hp) in [
@@ -55,7 +55,7 @@ fn consequence_world() -> (Simulation, u64, u64) {
         entity.health.set_for_test(hp);
         sim.substrate.entities.insert(entity);
     }
-    *sim.interner = crate::sim::intern::test_interner();
+    sim.interner = crate::sim::intern::test_interner();
     for id in [attacker, victim] {
         assert!(matches!(sim.reveal(id), RevealOutcome::Revealed { .. }));
     }
@@ -89,7 +89,7 @@ fn delivered_ids(sim: &Simulation) -> Vec<u64> {
         &sim.terrain_objects,
         &sim.projectiles,
         &sim.waves,
-        sim.smudge_grid.as_ref(),
+        sim.map.smudge_grid.as_ref(),
     );
     ids
 }
@@ -259,9 +259,9 @@ fn immediate_bullet_commits_before_return_with_its_original_sound_order() {
         &mut sim.lifecycle_test_events,
         &mut sim.projectiles,
         &mut sim.waves,
-        sim.resolved_terrain.as_ref(),
-        &sim.shared_cell_dummy,
-        sim.smudge_grid.as_ref(),
+        sim.map.resolved_terrain.as_ref(),
+        &sim.map.shared_cell_dummy,
+        sim.map.smudge_grid.as_ref(),
         sim.session.binary_frame(),
         projectile,
         spawn,

@@ -229,11 +229,11 @@ fn replay_building_history(corpus: &Value, rules: &RuleSet, history: &Value, typ
         .unwrap();
     assert_eq!(weapon.warhead.as_deref(), Some("AP"));
     let warhead = world.interner.intern(weapon.warhead.as_deref().unwrap());
-    *world.main_rng =
+    world.main_rng =
         SimRng::from_native_state_hex_for_test(rng_boundary(history, &first["before"], "main"));
-    *world.scenario_rng =
+    world.scenario_rng =
         SimRng::from_native_state_hex_for_test(rng_boundary(history, &first["before"], "scenario"));
-    *world.mapgen_rng =
+    world.mapgen_rng =
         SimRng::from_native_state_hex_for_test(rng_boundary(history, &first["before"], "mapgen"));
 
     for row in steps {
@@ -286,7 +286,7 @@ fn replay_building_history(corpus: &Value, rules: &RuleSet, history: &Value, typ
             &world.house_alliances,
             world.session.no_damage(),
             u64::from(world.session.binary_frame()),
-            world.resolved_terrain.as_ref(),
+            world.map.resolved_terrain.as_ref(),
             None,
         )
         .unwrap();
@@ -298,8 +298,8 @@ fn replay_building_history(corpus: &Value, rules: &RuleSet, history: &Value, typ
         // Snapshot the existing health owner only to observe its return value.
         // The actual world transaction below owns the live entity and effects.
         let mut local_world = Simulation::new();
-        *local_world.substrate.entities = (*world.substrate.entities).clone();
-        *local_world.interner = (*world.interner).clone();
+        local_world.substrate.entities = world.substrate.entities.clone();
+        local_world.interner = world.interner.clone();
         *local_world.house_alliances_mut_for_test() = world.house_alliances.as_map().clone();
         local_world
             .session
@@ -435,10 +435,10 @@ fn replay_building_history(corpus: &Value, rules: &RuleSet, history: &Value, typ
             &mut world.projectiles,
             &mut world.waves,
             &mut world.expiry_listeners,
-            &mut world.resolved_terrain,
-            &world.shared_cell_dummy,
-            &mut world.overlay_grid,
-            &mut world.smudge_grid,
+            &mut world.map.resolved_terrain,
+            &world.map.shared_cell_dummy,
+            &mut world.map.overlay_grid,
+            &mut world.map.smudge_grid,
             &mut world.dirty_cells,
             &world.power_states,
             &mut world.alpha_shapes,
@@ -469,6 +469,7 @@ fn replay_building_history(corpus: &Value, rules: &RuleSet, history: &Value, typ
 }
 
 #[test]
+#[ignore = "slow; CI runs it"]
 fn damage_sound_serial_building_receivers_match_native_health_packets_and_requests() {
     let corpus = corpus();
     let Some(rules) = production_rules(&corpus, None) else {
@@ -484,6 +485,7 @@ fn damage_sound_serial_building_receivers_match_native_health_packets_and_reques
 }
 
 #[test]
+#[ignore = "slow; CI runs it"]
 fn damage_sound_registered_reference_controls_match_native_threshold_requests() {
     let corpus = corpus();
     let histories = corpus["threshold_controls"]["histories"]

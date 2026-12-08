@@ -48,6 +48,8 @@ fn stock_scene(root: &std::path::Path) -> HeadlessScenario {
         multi_engineer: false,
         harvester_truce: false,
         no_harvester_auto_attack: false,
+        upgrade_crate_limit: 0,
+        extra_upgrade_crates: false,
         ally_change_allowed: true,
         bans: Default::default(),
         teams: None,
@@ -201,7 +203,8 @@ fn stock_plant_gain_and_sale_preserve_tank_debt_and_settle_current_price() {
                 for cell in preview.cells {
                     assert_eq!((cell.level, cell.slope), (4, 0));
                     assert!(
-                        sim.resolved_terrain
+                        sim.map
+                            .resolved_terrain
                             .as_ref()
                             .unwrap()
                             .cell(cell.coord.0, cell.coord.1)

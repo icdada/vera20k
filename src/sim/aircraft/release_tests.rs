@@ -67,13 +67,13 @@ fn fixture(input: &Value) -> (Simulation, RuleSet) {
         });
     sim.substrate.entities.insert(entity);
     set_next_stable_object_id_for_test(&mut sim.substrate.next_stable_object_id, 2);
-    *sim.interner = test_interner();
+    sim.interner = test_interner();
     set_logic_order_for_test(
         &mut sim.substrate,
         &mut sim.terrain_objects,
         &mut sim.projectiles,
         &mut sim.waves,
-        sim.smudge_grid.as_ref(),
+        sim.map.smudge_grid.as_ref(),
         vec![1],
     );
     (sim, rules)
@@ -143,7 +143,7 @@ fn aircraft_ai_consumes_pending_after_commence_using_native_current_mission() {
             &mut sim.substrate,
             &sim.interner,
             &sim.houses,
-            sim.resolved_terrain.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
             sim.session.binary_frame(),
             1,
             &rules,
@@ -153,7 +153,7 @@ fn aircraft_ai_consumes_pending_after_commence_using_native_current_mission() {
             &mut sim.substrate,
             &sim.interner,
             &sim.houses,
-            sim.resolved_terrain.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
             sim.session.binary_frame(),
             1,
             &rules,
@@ -181,7 +181,7 @@ fn aircraft_queued_order_debit_observes_successful_and_blocked_commence() {
             &mut sim.substrate,
             &sim.interner,
             &sim.houses,
-            sim.resolved_terrain.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
             sim.session.binary_frame(),
             1,
             &rules,

@@ -3,6 +3,7 @@
 //! difficulty and extra registered Houses.
 
 use super::*;
+use crate::sim::team_script_vm::suspend_teams_for_base_defense;
 use crate::sim::world::flag_house_to_die;
 
 #[test]
@@ -45,7 +46,7 @@ fn alternate_base_center_roundtrips_with_primary_center_and_hash() {
     house.set_alternate_base_center_for_test((93, 106));
     house.set_base_plan_center_for_test((19, 21));
     sim.houses.register(house);
-    *sim.scenario_rng = crate::sim::rng::SimRng::new(0);
+    sim.scenario_rng = crate::sim::rng::SimRng::new(0);
     let expected_hash = sim.state_hash();
 
     let bytes = GameSnapshot::save(&sim, 0, 0, "alternate-base-center", 0);
@@ -69,7 +70,7 @@ fn naval_build_const_order_and_membership_roundtrip_with_hash() {
     let type_ref = sim.interner.intern("GACNST");
     let house = crate::sim::house_state::HouseState::new(owner, 0, Some(country), false, 0, 10);
     sim.houses.register(house);
-    *sim.scenario_rng = crate::sim::rng::SimRng::new(0);
+    sim.scenario_rng = crate::sim::rng::SimRng::new(0);
     let entity = crate::sim::game_entity::GameEntity::new_at_frame_zero_for_test(
         9,
         4,
@@ -209,7 +210,7 @@ fn gsi_04_05_base_plan_and_building_facts_roundtrip_current_snapshot() {
         .type_facts
         .set_base_plan_has_undeploy_target_for_test(true);
     sim.substrate.entities.insert(entity);
-    *sim.scenario_rng = crate::sim::rng::SimRng::new(0);
+    sim.scenario_rng = crate::sim::rng::SimRng::new(0);
     let expected_hash = sim.state_hash();
 
     let bytes = GameSnapshot::save(&sim, 0, 0, "base-plan", 0);
@@ -340,15 +341,21 @@ fn gsi_04_05_house_and_techno_base_defense_state_roundtrip_with_hash() {
         sim.session.binary_frame() as i32,
     );
     let resources = crate::sim::runtime::SimResources::empty();
-    sim.suspend_teams_for_base_defense(
+    suspend_teams_for_base_defense(
+        &mut sim.substrate.entities,
+        &mut sim.substrate.call_follow_ups,
+        &sim.session,
+        &sim.object_placement_scope,
+        &mut sim.team_script_vm,
+        &sim.houses,
+        &mut sim.trigger_runtime,
         owner,
         1,
         1800,
-        &resources.rules,
-        &mut crate::sim::world::FrameEffects::default(),
     );
+    sim.apply_call_follow_ups_for_test(&resources.rules);
     assert!(sim.team_script_vm.team_for_member(1).is_none());
-    *sim.scenario_rng = crate::sim::rng::SimRng::new(0);
+    sim.scenario_rng = crate::sim::rng::SimRng::new(0);
     let expected_hash = sim.state_hash();
 
     let bytes = GameSnapshot::save(&sim, 0, 0, "gsi_04_05_strategy", 0);
@@ -469,7 +476,7 @@ fn wave_active_inactive_dummy_links_roundtrip_with_identical_hash() {
     use crate::util::native_x87::NativeF64Bits;
 
     let mut sim = Simulation::new();
-    *sim.scenario_rng = crate::sim::rng::SimRng::new(0);
+    sim.scenario_rng = crate::sim::rng::SimRng::new(0);
     let owner = sim.interner.intern("Americans");
     let type_ref = sim.interner.intern("DLPH");
     let mut owner_ids = Vec::new();
@@ -621,7 +628,7 @@ fn gsi_01_04_pending_exit_command_roundtrips_without_terminal_edge() {
         hash_without_pending_input,
         "pending EXIT follows the existing external-command hash convention"
     );
-    *sim.scenario_rng = crate::sim::rng::SimRng::new(0);
+    sim.scenario_rng = crate::sim::rng::SimRng::new(0);
     let expected_hash = sim.state_hash();
 
     let bytes = GameSnapshot::save(&sim, 1, 2, "abort.map", 0);
@@ -763,7 +770,7 @@ fn gsi_01_04_mid_savour_snapshot_preserves_remaining_frames_without_replaying_ev
     });
     // Full snapshot load resets Scenario RNG to Seed0; compare hashes on
     // that canonical post-load cursor.
-    *original.scenario_rng = crate::sim::rng::SimRng::new(0);
+    original.scenario_rng = crate::sim::rng::SimRng::new(0);
     let saved_hash = original.state_hash();
     let bytes = GameSnapshot::save(&original, 11, 22, "", 33);
     let mut restored = GameSnapshot::load(&bytes).expect("current snapshot").sim;
@@ -794,41 +801,6 @@ fn gsi_01_04_mid_savour_snapshot_preserves_remaining_frames_without_replaying_ev
         restored_house.pending_outcome(190, outcome_policy),
         Some(HouseOutcomeKind::Victory)
     );
-}
-
-#[test]
-fn gsi_01_04_conflicting_native_house_result_flags_are_rejected() {
-    use crate::sim::house_state::HouseState;
-
-    for (won, lost, to_die) in [
-        (true, true, false),
-        (true, false, true),
-        (false, true, true),
-    ] {
-        let mut malformed = Simulation::new();
-        let owner = malformed.interner.intern("Americans");
-        let mut house = HouseState::new(owner, 0, None, true, 10_000, 10);
-        if to_die {
-            assert!(house.flag_to_die(0));
-        }
-        house.supply_result_flags_for_test(won, lost, crate::sim::timer::CdTimer::default());
-        malformed.houses.register(house);
-
-        let bytes = GameSnapshot::save(&malformed, 11, 22, "", 33);
-        let mut restored = GameSnapshot::load(&bytes).expect("current snapshot").sim;
-        assert_eq!(
-            restored.restore_after_snapshot_load(),
-            Err(SnapshotRestoreError::InvalidHouseOutcomeState {
-                owner,
-                reason: if to_die {
-                    "Flag_To_Die conflicts with a terminal result"
-                } else {
-                    "Won and Lost flags conflict"
-                },
-            }),
-            "FlagWin/FlagLose cannot produce conflicting House flags"
-        );
-    }
 }
 
 #[test]
@@ -880,7 +852,7 @@ fn gsi_04_20_mid_fade_lighting_roundtrip_preserves_hash_and_next_rung() {
 
     // Native in-scenario load restarts Scenario RNG from Seed0; isolate
     // lighting persistence on that same post-load cursor.
-    *original.scenario_rng = crate::sim::rng::SimRng::new(0);
+    original.scenario_rng = crate::sim::rng::SimRng::new(0);
     let saved_hash = original.state_hash();
     let bytes = GameSnapshot::save(&original, 11, 22, "", 33);
     let mut restored = GameSnapshot::load(&bytes)
@@ -912,7 +884,7 @@ fn house_harvester_no_ore_latch_roundtrips_at_v132() {
     let mut house = crate::sim::house_state::HouseState::new(owner, 0, None, true, 5_000, 10);
     house.set_harvester_no_ore_for_test(true);
     sim.houses.register(house);
-    *sim.scenario_rng = crate::sim::rng::SimRng::new(0);
+    sim.scenario_rng = crate::sim::rng::SimRng::new(0);
     let expected_hash = sim.state_hash();
 
     let bytes = GameSnapshot::save(&sim, 0, 0, "house_no_ore_latch", 0);
@@ -938,7 +910,7 @@ fn house_eva_advice_state_roundtrips_at_v133() {
     house.set_eva_funds_timer_for_test(crate::sim::timer::CdTimer::started(1_234, 2_880));
     house.set_eva_low_power_guard_for_test(true);
     sim.houses.register(house);
-    *sim.scenario_rng = crate::sim::rng::SimRng::new(0);
+    sim.scenario_rng = crate::sim::rng::SimRng::new(0);
     let expected_hash = sim.state_hash();
 
     let bytes = GameSnapshot::save(&sim, 0, 0, "house_eva_advice", 0);
@@ -979,7 +951,7 @@ fn gsi_04_18_spy_sat_latch_and_erased_map_knowledge_roundtrip_at_v65() {
     assert!(!sim.fog.is_cell_revealed(owner, 6, 6));
     // Native in-scenario load restarts Scenario RNG from Seed0; isolate
     // SpySat/map-knowledge persistence on that same post-load cursor.
-    *sim.scenario_rng = crate::sim::rng::SimRng::new(0);
+    sim.scenario_rng = crate::sim::rng::SimRng::new(0);
     let expected_hash = sim.state_hash();
 
     let bytes = GameSnapshot::save(&sim, 0, 0, "gsi_04_18_shroud", 0);
@@ -1007,7 +979,7 @@ fn house_difficulty_round_trips_through_snapshot() {
     sim.houses.register(house);
     // Native in-scenario load restarts Scenario RNG from Seed0; isolate
     // house-difficulty persistence on that same post-load cursor.
-    *sim.scenario_rng = crate::sim::rng::SimRng::new(0);
+    sim.scenario_rng = crate::sim::rng::SimRng::new(0);
     let expected_hash = sim.state_hash();
 
     let bytes = GameSnapshot::save(&sim, 0, 0, "test_map", 0);

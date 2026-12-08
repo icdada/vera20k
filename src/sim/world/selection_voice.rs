@@ -156,8 +156,8 @@ impl Simulation {
             &mut self.main_rng,
             &self.house_alliances,
             &self.houses,
-            self.resolved_terrain.as_ref(),
-            self.overlay_grid.as_ref(),
+            self.map.resolved_terrain.as_ref(),
+            self.map.overlay_grid.as_ref(),
             rules,
             entity_id,
             voice_field,
@@ -297,7 +297,9 @@ fn attack_voice_request<'a>(
     if index == -1 {
         return None;
     }
-    let weapon = combat_weapon::get_weapon(entity, object, index, &*entities, rules, interner);
+    let weapon = combat_weapon::get_weapon_against(
+        entity, object, index, &*entities, rules, interner, target,
+    );
     // Ares 3.0 TechnoClass_SelectFiringVoice (1004B1D0, hook 0x7090A8):
     // a repairing weapon takes `VoiceRepair`, else the case-sensitive
     // `FV` VoiceIFVRepair; then the rank's slot override, an elite one
@@ -392,8 +394,8 @@ impl Simulation {
             &self.interner,
             &self.session,
             &self.houses,
-            self.resolved_terrain.as_ref(),
-            self.overlay_grid.as_ref(),
+            self.map.resolved_terrain.as_ref(),
+            self.map.overlay_grid.as_ref(),
             rules,
             entity_id,
             voices_enabled,

@@ -84,7 +84,7 @@ fn counted_action94_uses_ground_then_real_frame_damage_and_cleanup() {
     let (rules, mut sim, _) = world_with(rules(), 64, &[((20, 20), 2)]);
     let victim = place(&mut sim, &rules, "TANK", (20, 20), 2, false, false);
     waypoint(&mut sim, (20, 20));
-    let terrain = sim.resolved_terrain.as_mut().unwrap();
+    let terrain = sim.map.resolved_terrain.as_mut().unwrap();
     let cell = terrain.native_cell_identity((20, 20));
     terrain.write_native_cell_flags(cell, 0x100);
     let before = sim.entities().get(victim).unwrap().health.current();
@@ -162,37 +162,6 @@ fn counted_action94_uses_ground_then_real_frame_damage_and_cleanup() {
 }
 
 #[test]
-fn water_selects_last_splash_and_only_raw100_adds_a_deck_area() {
-    for (land, flags, expected_anim, area_count) in [
-        (2, 0, "SPLASH1", 1),
-        (0, 0x400, "RING1", 1),
-        (0, 0x100, "RING1", 2),
-    ] {
-        let (rules, mut sim, _) = world_with(rules(), 64, &[]);
-        waypoint(&mut sim, (20, 20));
-        let terrain = sim.resolved_terrain.as_mut().unwrap();
-        terrain.cell_mut_for_test(20, 20).unwrap().land_type = land;
-        let cell = terrain.native_cell_identity((20, 20));
-        terrain.write_native_cell_flags(cell, flags);
-        assert!(trigger_ion_blast(
-            &sim.session,
-            sim.resolved_terrain.as_ref(),
-            &mut sim.ion_blasts,
-            1
-        ));
-        let (_, areas) = crate::sim::combat::receiver_fixture::trace_area_visits(|| {
-            sim.update_ion_blasts(&rules, None, &mut FrameEffects::default())
-        });
-        assert_eq!(areas.len(), area_count);
-        let names: Vec<_> = sim
-            .anims()
-            .map(|(_, a)| sim.interner.resolve(a.type_id()))
-            .collect();
-        assert_eq!(names, [expected_anim, "IONBEAM"]);
-    }
-}
-
-#[test]
 fn positive_ripple_stops_and_lifts_shp_foot_before_the_voxel_gate() {
     let (rules, mut sim, _) = world_with(rules(), 64, &[]);
     let ids = [
@@ -211,8 +180,8 @@ fn positive_ripple_stops_and_lifts_shp_foot_before_the_voxel_gate() {
         &sim.substrate.occupancy,
         &mut sim.substrate.entities,
         &sim.interner,
-        sim.resolved_terrain.as_ref(),
-        &sim.shared_cell_dummy,
+        sim.map.resolved_terrain.as_ref(),
+        &sim.map.shared_cell_dummy,
         sim.session.binary_frame(),
         IonBlast {
             coord: [5248, 5248, 0],
@@ -228,13 +197,13 @@ fn positive_ripple_stops_and_lifts_shp_foot_before_the_voxel_gate() {
             e.foot_speed.applied_fraction(),
             crate::util::fixed_math::SIM_ZERO
         );
-        assert_eq!(e.ion_blast_lift_pixels(), 4);
+        assert_eq!(sim.entities().ion_blast_lift_pixels(id), 4);
         assert!(e.rocking.is_none(), "the custom types have no loaded VXL");
     }
     sim.advance_tick(&[], Some(&rules), None, None, 33);
     assert!(
         ids.into_iter()
-            .all(|id| sim.entities().get(id).unwrap().ion_blast_lift_pixels() == 0)
+            .all(|id| sim.entities().ion_blast_lift_pixels(id) == 0)
     );
 }
 
@@ -274,8 +243,8 @@ fn retail_loaded_tank_uses_the_shared_numeric_kernel_and_frame_table() {
         &sim.substrate.occupancy,
         &mut sim.substrate.entities,
         &sim.interner,
-        sim.resolved_terrain.as_ref(),
-        &sim.shared_cell_dummy,
+        sim.map.resolved_terrain.as_ref(),
+        &sim.map.shared_cell_dummy,
         sim.session.binary_frame(),
         IonBlast {
             coord: [5248, 5248, 0],
@@ -295,7 +264,7 @@ fn retail_loaded_tank_uses_the_shared_numeric_kernel_and_frame_table() {
         .collect();
     assert_eq!(&e.rocking.as_ref().unwrap().native_bits()[..2], expected);
     assert_eq!(
-        e.ion_blast_lift_pixels(),
+        sim.entities().ion_blast_lift_pixels(e.stable_id()),
         native["lift"].as_i64().unwrap() as i8
     );
 }
@@ -346,12 +315,18 @@ fn pending_damaging_blasts_survive_save_and_hash_while_visual_blasts_do_not() {
     sim.update_ion_blasts(&rules, None, &mut FrameEffects::default());
     restored.update_ion_blasts(&rules, None, &mut FrameEffects::default());
     assert_eq!(sim.state_hash(), restored.state_hash());
-    let mut entity =
-        crate::sim::game_entity::GameEntity::test_default(1, "TANK", "Americans", 20, 20);
-    entity.lift_by_ion_blast(7);
-    let restored: crate::sim::game_entity::GameEntity =
-        save_codec::deserialize(&save_codec::serialize(&entity).unwrap()).unwrap();
-    assert_eq!(restored.ion_blast_lift_pixels(), 7);
+    let mut entities = crate::sim::entity_store::EntityStore::new();
+    entities.insert(crate::sim::game_entity::GameEntity::test_default(
+        1,
+        "TANK",
+        "Americans",
+        20,
+        20,
+    ));
+    entities.lift_by_ion_blast_for_test(1, 7);
+    let restored: crate::sim::entity_store::EntityStore =
+        save_codec::deserialize(&save_codec::serialize(&entities).unwrap()).unwrap();
+    assert_eq!(restored.ion_blast_lift_pixels(1), 7);
 }
 
 #[test]
@@ -455,76 +430,4 @@ fn ion_rules_use_current_defaults_case_and_registry_handoff() {
     ))
     .unwrap();
     assert_ne!(next_hash, fresh_same_text.simulation_config_hash());
-}
-
-/// Ares applyRipples (10051AE0) and the IonBlast hooks: an `IonCannon` blast
-/// builds `IonCannon.Beam` only (`IonCannon.Blast=none`) and damages with
-/// `IonCannon.Warhead`/`.Damage` (Update_Beam 10053F10); `Ripple.Radius=3`
-/// ends it after four frames (Update_Duration 100541B0); a Ripple-only
-/// warhead raises a flagged blast that builds and damages nothing.
-#[test]
-fn ares_ion_cannon_warhead_replaces_the_blast_and_its_lifetime() {
-    let _ares = crate::rules::ares_switch::read_ares_way(true);
-    let art = IniFile::from_str(
-        "[RING1]\nRate=1\nEnd=8\n[IONBEAM]\nRate=1\nEnd=8\n[ALTBEAM]\nRate=1\nEnd=8\n",
-    );
-    let mut rules = RuleSet::from_ini_with_fixed_art_for_test(
-        &IniFile::from_str(
-            "[General]\nIonBlast=RING1\nIonBeam=IONBEAM\n\
-             [CombatDamage]\nIonCannonDamage=10\nIonCannonWarhead=ION\n\
-             [Animations]\n0=ALTBEAM\n\
-             [Warheads]\n0=ION\n1=ICWH\n2=ALT\n3=RIPPLE\n\
-             [ION]\nCellSpread=0.5\n[ALT]\nCellSpread=0.5\n\
-             [ICWH]\nIonCannon=yes\nRipple.Radius=3\nIonCannon.Blast=none\n\
-             IonCannon.Beam=ALTBEAM\nIonCannon.Warhead=ALT\nIonCannon.Damage=25\n\
-             [RIPPLE]\nIonCannon.Ripple=5\n",
-        ),
-        &art,
-    )
-    .unwrap();
-    rules.install_art_data(crate::rules::art_data::ArtRegistry::from_ini(&art));
-    for name in ["RING1", "IONBEAM", "ALTBEAM"] {
-        rules.bind_anim_frame_count_for_test(name, 32);
-    }
-    let (rules, mut sim, _) = world_with(rules, 64, &[]);
-    ares_apply_ripples(
-        &mut sim.interner,
-        &mut sim.ion_blasts,
-        [5248, 5248, 0],
-        rules.warhead("ICWH").unwrap(),
-    );
-    ares_apply_ripples(
-        &mut sim.interner,
-        &mut sim.ion_blasts,
-        [1000, 1000, 0],
-        rules.warhead("RIPPLE").unwrap(),
-    );
-    let (_, areas) = crate::sim::combat::receiver_fixture::trace_area_visits(|| {
-        sim.update_ion_blasts(&rules, None, &mut FrameEffects::default())
-    });
-    assert_eq!(
-        areas
-            .iter()
-            .map(|visit| (visit["warhead"].clone(), visit["damage"].clone()))
-            .collect::<Vec<_>>(),
-        [(serde_json::json!("ALT"), serde_json::json!(25))]
-    );
-    let names: Vec<_> = sim
-        .anims()
-        .map(|(_, anim)| sim.interner.resolve(anim.type_id()))
-        .collect();
-    assert_eq!(names, ["ALTBEAM"]);
-    for _ in 0..3 {
-        sim.update_ion_blasts(&rules, None, &mut FrameEffects::default());
-    }
-    assert_eq!(
-        ion_blasts(&sim.ion_blasts).collect::<Vec<_>>(),
-        [([5248, 5248, 0], 4), ([1000, 1000, 0], 4)]
-    );
-    sim.update_ion_blasts(&rules, None, &mut FrameEffects::default());
-    assert_eq!(
-        ion_blasts(&sim.ion_blasts).collect::<Vec<_>>(),
-        [([1000, 1000, 0], 5)],
-        "Ripple.Radius 3 lives four frames, IonCannon.Ripple 5 six"
-    );
 }

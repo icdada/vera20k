@@ -37,7 +37,7 @@ fn scene(rules: &RuleSet, mirage_house: &str) -> (Simulation, u64, u64) {
         &mut sim.scenario_rng,
         &sim.house_alliances,
         &sim.houses,
-        sim.resolved_terrain.as_ref(),
+        sim.map.resolved_terrain.as_ref(),
         mirage,
         rules,
     )
@@ -148,6 +148,7 @@ fn a_computer_attacker_sees_a_blinking_mirage_only_on_its_detection_roll() {
             sim.playfield_bounds(),
             sim.playfield_size_height(),
             &mut sim.substrate,
+            &sim.bombs,
             &sim.interner,
             &sim.type_tech_levels,
             &sim.terrain_objects,
@@ -158,10 +159,10 @@ fn a_computer_attacker_sees_a_blinking_mirage_only_on_its_detection_roll() {
             &sim.active_wave_links,
             &sim.team_script_vm,
             &sim.houses,
-            sim.zone_grid.as_ref(),
-            sim.path_grid.as_deref(),
-            sim.resolved_terrain.as_ref(),
-            sim.overlay_grid.as_ref(),
+            sim.map.zone_grid.as_ref(),
+            sim.map.path_grid.as_deref(),
+            sim.map.resolved_terrain.as_ref(),
+            sim.map.overlay_grid.as_ref(),
             &sim.power_states,
             rules,
             None,
@@ -184,7 +185,7 @@ fn a_computer_attacker_sees_a_blinking_mirage_only_on_its_detection_roll() {
     for (roll, admitted) in [(5, true), (6, false), (0, true), (99, false)] {
         let (mut sim, mirage, rhino) = scene(rules, "Americans");
         blink(&mut sim, mirage, 15);
-        *sim.scenario_rng = SimRng::answering(0, 99, roll);
+        sim.scenario_rng = SimRng::answering(0, 99, roll);
         let mut once = sim.scenario_rng.clone();
         once.next_range_i32_inclusive(0, 99);
         assert_eq!(
@@ -203,7 +204,7 @@ fn a_computer_attacker_sees_a_blinking_mirage_only_on_its_detection_roll() {
     let (mut sim, mirage, rhino) = scene(rules, "Americans");
     blink(&mut sim, mirage, 15);
     sim.session.set_binary_frame_for_test(115);
-    *sim.scenario_rng = SimRng::answering(0, 99, 0);
+    sim.scenario_rng = SimRng::answering(0, 99, 0);
     let before = sim.scenario_rng.logical_state();
     assert_eq!(pick(&mut sim, rhino), None);
     assert_eq!(sim.scenario_rng.logical_state(), before);
@@ -222,13 +223,14 @@ fn a_human_attacker_never_rolls_against_a_blinking_mirage() {
     // Mirage before the disguise test does.
     crate::sim::arena_fixture::discover(&mut sim, mirage);
     blink(&mut sim, mirage, 15);
-    *sim.scenario_rng = SimRng::answering(0, 99, 0);
+    sim.scenario_rng = SimRng::answering(0, 99, 0);
     let before = sim.scenario_rng.logical_state();
     assert_eq!(
         greatest_threat_represented(
             sim.playfield_bounds(),
             sim.playfield_size_height(),
             &mut sim.substrate,
+            &sim.bombs,
             &sim.interner,
             &sim.type_tech_levels,
             &sim.terrain_objects,
@@ -239,10 +241,10 @@ fn a_human_attacker_never_rolls_against_a_blinking_mirage() {
             &sim.active_wave_links,
             &sim.team_script_vm,
             &sim.houses,
-            sim.zone_grid.as_ref(),
-            sim.path_grid.as_deref(),
-            sim.resolved_terrain.as_ref(),
-            sim.overlay_grid.as_ref(),
+            sim.map.zone_grid.as_ref(),
+            sim.map.path_grid.as_deref(),
+            sim.map.resolved_terrain.as_ref(),
+            sim.map.overlay_grid.as_ref(),
             &sim.power_states,
             rules,
             None,
@@ -294,19 +296,20 @@ fn a_side_by_side_hunt_walk_rolls_like_the_one_by_one_walk() {
             &mut sim.scenario_rng,
             &sim.house_alliances,
             &sim.houses,
-            sim.resolved_terrain.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
             mirage,
             rules,
         )
         .unwrap();
         blink(&mut sim, mirage, 15);
-        *sim.scenario_rng = SimRng::answering(0, 99, 0);
+        sim.scenario_rng = SimRng::answering(0, 99, 0);
         SERIAL_FLAT_SCORES.set(serial);
         let walks = FLAT_WALKS_SIDE_BY_SIDE.get();
         let pick = greatest_threat_represented(
             sim.playfield_bounds(),
             sim.playfield_size_height(),
             &mut sim.substrate,
+            &sim.bombs,
             &sim.interner,
             &sim.type_tech_levels,
             &sim.terrain_objects,
@@ -317,10 +320,10 @@ fn a_side_by_side_hunt_walk_rolls_like_the_one_by_one_walk() {
             &sim.active_wave_links,
             &sim.team_script_vm,
             &sim.houses,
-            sim.zone_grid.as_ref(),
-            sim.path_grid.as_deref(),
-            sim.resolved_terrain.as_ref(),
-            sim.overlay_grid.as_ref(),
+            sim.map.zone_grid.as_ref(),
+            sim.map.path_grid.as_deref(),
+            sim.map.resolved_terrain.as_ref(),
+            sim.map.overlay_grid.as_ref(),
             &sim.power_states,
             rules,
             None,

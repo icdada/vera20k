@@ -151,7 +151,7 @@ fn a_paratroopers_fall_moves_its_location_z_to_the_ground_or_deck() {
                 &mut crate::sim::world::FrameEffects::default(),
             ));
         }
-        let t = sim.resolved_terrain.clone();
+        let t = sim.map.resolved_terrain.clone();
         assert_eq!(current_fly_height(entity(&sim), t.as_ref()), 209);
         assert!(is_high_flying(entity(&sim), t.as_ref(), None));
         assert!(!sim.advance_fall(
@@ -197,7 +197,7 @@ fn a_falling_paratrooper_is_marked_again_at_the_head_of_its_cell() {
     use crate::sim::occupancy::CellObjectMember::Entity;
 
     let mut sim = crate::sim::world::Simulation::new();
-    *sim.interner = crate::sim::intern::test_interner();
+    sim.interner = crate::sim::intern::test_interner();
     sim.install_resolved_terrain_for_new_map(ResolvedTerrainGrid::from_cells(
         25,
         25,
@@ -222,11 +222,11 @@ fn a_falling_paratrooper_is_marked_again_at_the_head_of_its_cell() {
             &sim.fog,
             &mut sim.lifecycle_test_events,
             &mut sim.houses,
-            &mut sim.zone_grid,
-            &mut sim.path_grid,
-            &sim.structure_navigation_cells,
-            &mut sim.resolved_terrain,
-            &mut sim.overlay_grid,
+            &mut sim.map.zone_grid,
+            &mut sim.map.path_grid,
+            &sim.map.structure_navigation_cells,
+            &mut sim.map.resolved_terrain,
+            &mut sim.map.overlay_grid,
             &mut sim.power_states,
             &sim.trigger_runtime,
             id,
@@ -246,7 +246,7 @@ fn a_falling_paratrooper_is_marked_again_at_the_head_of_its_cell() {
             &sim.substrate.occupancy,
             &sim.substrate.entities,
             &sim.terrain_objects,
-            sim.resolved_terrain.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
             crate::sim::occupancy::CellObjectMember::Entity(id),
         )
     };

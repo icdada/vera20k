@@ -119,11 +119,11 @@ fn fixture(rules: &RuleSet, input: &Value) -> (Simulation, u64, Option<u64>) {
         &mut sim.terrain_objects,
         &mut sim.houses,
         &mut sim.movement_pass_cache,
-        &mut sim.resolved_terrain,
-        &mut sim.shared_cell_dummy,
-        &mut sim.real_cell_bridge_flags_0x1180,
-        &mut sim.dynamic_terrain_cells,
-        &mut sim.ice_cracks,
+        &mut sim.map.resolved_terrain,
+        &mut sim.map.shared_cell_dummy,
+        &mut sim.map.real_cell_bridge_flags_0x1180,
+        &mut sim.map.dynamic_terrain_cells,
+        &mut sim.map.ice_cracks,
         test_flat_ground_grid(24),
     );
     crate::sim::arena_fixture::supply_native_map(&mut sim);
@@ -169,7 +169,7 @@ fn fixture(rules: &RuleSet, input: &Value) -> (Simulation, u64, Option<u64>) {
             .map_mut_for_test()
             .insert(owner, power_state);
     }
-    *sim.scenario_rng = SimRng::new(input["seed"].as_u64().unwrap_or(1));
+    sim.scenario_rng = SimRng::new(input["seed"].as_u64().unwrap_or(1));
     let entity = sim.substrate.entities.get_mut(building).unwrap();
     // The original block fixture supplies this retained +53C prior.
     entity.initialize_building_loss_index(0x7777);
@@ -253,7 +253,7 @@ fn the_block_matches_the_original() {
             &sim.house_alliances,
             &mut sim.sound_events,
             &sim.houses,
-            sim.resolved_terrain.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
             &sim.super_weapons,
             building,
             source,
@@ -376,11 +376,11 @@ fn production_fixture(
         &mut sim.terrain_objects,
         &mut sim.houses,
         &mut sim.movement_pass_cache,
-        &mut sim.resolved_terrain,
-        &mut sim.shared_cell_dummy,
-        &mut sim.real_cell_bridge_flags_0x1180,
-        &mut sim.dynamic_terrain_cells,
-        &mut sim.ice_cracks,
+        &mut sim.map.resolved_terrain,
+        &mut sim.map.shared_cell_dummy,
+        &mut sim.map.real_cell_bridge_flags_0x1180,
+        &mut sim.map.dynamic_terrain_cells,
+        &mut sim.map.ice_cracks,
         test_flat_ground_grid(24),
     );
     crate::sim::arena_fixture::supply_native_map(&mut sim);
@@ -396,7 +396,7 @@ fn production_fixture(
         .spawn_object("GUN", "Russians", cell.0, cell.1, 0, rules)
         .unwrap();
     sim.session.set_binary_frame_for_test(FRAME);
-    *sim.scenario_rng = SimRng::new(1);
+    sim.scenario_rng = SimRng::new(1);
     (sim, building, source)
 }
 
@@ -475,7 +475,7 @@ fn npatch_c4_demolition_alarm_reaches_the_owner() {
         &sim.house_alliances,
         &mut sim.sound_events,
         &sim.houses,
-        sim.resolved_terrain.as_ref(),
+        sim.map.resolved_terrain.as_ref(),
         &sim.super_weapons,
         building,
         &rules,

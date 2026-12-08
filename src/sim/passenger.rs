@@ -74,12 +74,10 @@
 
 mod departure;
 pub(crate) mod garrison_eject;
-pub(crate) use departure::DepartureFailure;
+pub(crate) use departure::{DepartureFailure, release_unloading_passenger};
+pub use departure::{DepartureRoute, depart_cargo_head, exit_cell_position};
 #[cfg(any(test, feature = "test-support"))]
-pub use departure::depart_cargo_head_at_for_test;
-pub use departure::{
-    DepartureRoute, depart_cargo_head, exit_cell_position, reveal_unloaded_passenger,
-};
+pub use departure::{depart_cargo_head_at_for_test, reveal_unloaded_passenger};
 
 use vera20k_wasm_ext::triggers::{EVENT_PASSENGER_ADDED, EVENT_TRANSPORT_ENTERED};
 
@@ -91,6 +89,7 @@ use crate::sim::ares_garrison::ares_occupier_entered;
 use crate::sim::ares_tunnel::AresTunnels;
 use crate::sim::building_art::refresh_garrison_anims;
 use crate::sim::cell_rect::PlayfieldBounds;
+use crate::sim::ext_modules::ModuleEvent;
 use crate::sim::game_entity::GameEntity;
 use crate::sim::house_diplomacy::HouseAlliances;
 use crate::sim::house_threat::refresh_spatial_threat;
@@ -101,15 +100,19 @@ use crate::sim::power_system::PowerStates;
 use crate::sim::rng::SimRng;
 use crate::sim::scenario_session::ScenarioSession;
 use crate::sim::superweapon::SuperWeapons;
+use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::vision::FogState;
+use crate::sim::voxel_anim::VoxelAnimStore;
 use crate::sim::world::CallFollowUp;
 use crate::sim::world::CallFollowUps;
 use crate::sim::world::FrameChannel;
 use crate::sim::world::ObjectSubstrate;
 use crate::sim::world::TypeTechLevels;
+use crate::sim::world::WorldMap;
 use crate::sim::world::client_world;
 use crate::sim::world::entity_object_type;
 use crate::sim::world::house_is_human_player;
+use crate::sim::world::lifecycle::reveal::current_reveal_request;
 use crate::sim::world::{ConcealOutcome, FrameEffects, SimSoundEvent, Simulation, UninitContext};
 
 /// The cargo hold of a type that holds passengers: CargoClass `Passengers`
@@ -323,8 +326,9 @@ impl PassengerCargo {
     /// AddPassenger tests neither count nor size: radio admission's total-size
     /// gate and paradrop's `*ParaDropNum` (not PDPLANE's `Passengers=` or
     /// `SizeLimit=`) belong to those callers.
-    /// Class Limbo belongs to Simulation::add_cargo_passenger_chain before
-    /// this splice. Known Foot IDs replace native raw link/AbstractFlags reads.
+    /// Class Limbo belongs to the world caller of [`add_cargo_passenger_chain`],
+    /// before this splice. Known Foot IDs replace native raw link/AbstractFlags
+    /// reads.
     pub fn board_forced_chain(&mut self, head_first: &[(u64, f64)]) {
         self.passengers
             .splice(0..0, head_first.iter().map(|&(id, _)| id));
@@ -401,11 +405,12 @@ impl BuildingOccupants {
         self.ids.push(id);
     }
 
-    /// FireAt6FF065..6FF085: INC DWORD, then signed IDIV by live count.
-    pub(crate) fn advance_fire_index(&mut self) {
+    /// FireAt6FF065..6FF085 advances the port modulo the live count. An air
+    /// shot can supply the port of the soldier who actually fired.
+    pub(crate) fn advance_fire_index(&mut self, fired_from: Option<i32>) {
         let count = self.count();
         if count > 0 {
-            self.fire_index = self.fire_index.wrapping_add(1) % count;
+            self.fire_index = fired_from.unwrap_or(self.fire_index).wrapping_add(1) % count;
         }
     }
     /// SellBuilding457DEB and KillOccupants4585CA clear the cursor first.
@@ -549,12 +554,14 @@ impl Simulation {
         voices: bool,
         mut context: UninitContext<'_>,
     ) -> bool {
-        if !self.add_cargo_passenger_chain(carrier, head_first, context.reborrow()) {
-            return false;
-        }
         let Some(&(head, _)) = head_first.first() else {
             return true;
         };
+        // CargoClass::AddPassenger4733A0 Limbos the head first.
+        let _ = self.techno_limbo_with_context(head, context.reborrow());
+        if !add_cargo_passenger_chain(&mut self.substrate.entities, carrier, head_first) {
+            return false;
+        }
         let rules = context.rules();
         if voices
             && let Some(transport) = self.substrate.entities.get(carrier)
@@ -597,7 +604,9 @@ impl Simulation {
         if self.trigger_runtime.module_listens(EVENT_TRANSPORT_ENTERED)
             || self.trigger_runtime.module_listens(EVENT_PASSENGER_ADDED)
         {
-            self.raise_module_passengers_added(rules, context.effects(), carrier, head_first);
+            for event in ModuleEvent::passengers_added(carrier, head_first) {
+                self.raise_module_event(rules, context.effects(), event);
+            }
         }
         true
     }
@@ -632,36 +641,43 @@ impl Simulation {
         }
         self.add_passenger_voiced(carrier, &[(passenger, size)], voices, context)
     }
+}
 
-    /// Transporter and SetInOpenTransport710470 belong to the arrival
-    /// caller, outside AddPassenger. Infantry51A45E..51A46E runs them before
-    /// the class call; Unit73A740..73A768 runs them afterwards.
-    fn mark_boarded_transport_passenger(
-        &mut self,
-        passenger: u64,
-        carrier: u64,
-        open_topped: bool,
-        rules: &RuleSet,
-        effects: &mut FrameEffects<'_>,
-    ) {
-        if let Some(passenger) = self.substrate.entities.get_mut(passenger) {
-            passenger.passenger_role_mut().board_carrier(CarrierLink {
-                transport_id: carrier,
-                open_topped,
-            });
-        }
-        if open_topped {
-            enter_open_topped(&mut self.substrate.call_follow_ups, passenger);
-            self.apply_call_follow_ups(rules, effects);
-            debug_assert!(
-                self.substrate
-                    .entities
-                    .get(passenger)
-                    .is_some_and(|rider| rider.seldom.in_logic_vector.is_member()),
-                "accepted open-topped passenger remains active"
-            );
-        }
+/// Transporter and SetInOpenTransport710470 belong to the arrival caller,
+/// outside AddPassenger. Infantry51A45E..51A46E runs them before the class
+/// call; Unit73A740..73A768 runs them afterwards. SetInOpenTransport is left
+/// for the world caller.
+fn mark_boarded_transport_passenger(
+    substrate: &mut ObjectSubstrate,
+    passenger: u64,
+    carrier: u64,
+    open_topped: bool,
+) {
+    if let Some(entity) = substrate.entities.get_mut(passenger) {
+        entity.passenger_role_mut().board_carrier(CarrierLink {
+            transport_id: carrier,
+            open_topped,
+        });
     }
+    if open_topped {
+        enter_open_topped(&mut substrate.call_follow_ups, passenger);
+    }
+}
+
+/// An accepted open-topped rider stays in the logic vector once its
+/// SetInOpenTransport has applied.
+fn debug_assert_rider_active(
+    entities: &crate::sim::entity_store::EntityStore,
+    pax_id: u64,
+    open_topped: bool,
+) {
+    debug_assert!(
+        !open_topped
+            || entities
+                .get(pax_id)
+                .is_some_and(|rider| rider.seldom.in_logic_vector.is_member()),
+        "accepted open-topped passenger remains active"
+    );
 }
 
 /// TechnoClass::SetInOpenTransport (`0x00710470`, Ares' EnteredOpenTopped)
@@ -675,60 +691,59 @@ fn enter_open_topped(call_follow_ups: &mut CallFollowUps, passenger: u64) {
     call_follow_ups.push(CallFollowUp::OpenToppedLogic { id: passenger });
 }
 
-impl Simulation {
-    /// CargoClass::AddPassenger4733A0: Limbo the supplied head, then attach
-    /// its existing member chain without count/size admission. The caller
-    /// owns transport/rider policy; this native leaf does not write +11C or
-    /// OpenTopped. No member/Team removal or owner transfer is invented here.
-    /// Steam gamemd; Full65DF88 and ordinary radio admission
-    /// share PassengerCargo's prepend/recount owner.
-    pub(crate) fn add_cargo_passenger_chain(
-        &mut self,
-        transport_id: u64,
-        head_first: &[(u64, f64)],
-        context: UninitContext<'_>,
-    ) -> bool {
-        let Some(&(head, _)) = head_first.first() else {
-            return true;
-        };
-        let _ = self.techno_limbo_with_context(head, context);
-        let Some(transport) = self.substrate.entities.get_mut(transport_id) else {
-            return false;
-        };
-        // Every native Techno has CargoClass even when Type.Passengers is0.
-        // Make its empty hold at the first raw Cargo attach; ordinary
-        // capacity admission remains a caller policy.
-        let cargo = transport.passenger_role_mut().ensure_hold();
-        // The existing size cache belongs to Cargo as well: ordinary callers
-        // supply their admitted type size; retries retain the popped size.
-        // Native quantity is the chain length, not its configured capacity.
-        cargo.board_forced_chain(head_first);
-        true
+/// CargoClass::AddPassenger4733A0 after its Limbo of the supplied head, which
+/// each world caller makes first (`techno_limbo_with_context`; none for an
+/// empty chain): attach the head's existing member chain without count/size
+/// admission. Answers false only when the transport is gone; an empty chain
+/// changes nothing. The caller owns transport/rider policy; this native leaf
+/// does not write +11C or OpenTopped. No member/Team removal or owner
+/// transfer is invented here. Steam gamemd; Full65DF88 and ordinary radio
+/// admission share PassengerCargo's prepend/recount owner.
+pub(crate) fn add_cargo_passenger_chain(
+    entities: &mut crate::sim::entity_store::EntityStore,
+    transport_id: u64,
+    head_first: &[(u64, f64)],
+) -> bool {
+    if head_first.is_empty() {
+        return true;
     }
+    let Some(transport) = entities.get_mut(transport_id) else {
+        return false;
+    };
+    // Every native Techno has CargoClass even when Type.Passengers is0.
+    // Make its empty hold at the first raw Cargo attach; ordinary
+    // capacity admission remains a caller policy.
+    let cargo = transport.passenger_role_mut().ensure_hold();
+    // The existing size cache belongs to Cargo as well: ordinary callers
+    // supply their admitted type size; retries retain the popped size.
+    // Native quantity is the chain length, not its configured capacity.
+    cargo.board_forced_chain(head_first);
+    true
+}
 
-    /// [`Self::add_cargo_passenger_chain`] for members that enter the hold
-    /// without a transport arm's Transporter or `+0x82` write: a building's
-    /// cargo, a Carryall's pickup, and paradrop and reinforcement loading.
-    /// Native membership is the chain itself; VERA's carrier relation is its
-    /// inverse, so the hold's owner writes it as the chain takes the member.
-    pub(crate) fn add_cargo_members(
-        &mut self,
-        transport_id: u64,
-        head_first: &[(u64, f64)],
-        context: UninitContext<'_>,
-    ) -> bool {
-        if !self.add_cargo_passenger_chain(transport_id, head_first, context) {
-            return false;
-        }
-        for &(member, _) in head_first {
-            if let Some(entity) = self.substrate.entities.get_mut(member) {
-                entity
-                    .passenger_role_mut()
-                    .set_inside_transport(transport_id, false);
-            }
-        }
-        true
+/// [`add_cargo_passenger_chain`] for members that enter the hold
+/// without a transport arm's Transporter or `+0x82` write: a building's
+/// cargo, a Carryall's pickup, and paradrop and reinforcement loading.
+/// Native membership is the chain itself; VERA's carrier relation is its
+/// inverse, so the hold's owner writes it as the chain takes the member.
+/// Its world caller Limbos the head first, as for
+/// [`add_cargo_passenger_chain`], and gets the same answer.
+pub(crate) fn add_cargo_members(
+    entities: &mut crate::sim::entity_store::EntityStore,
+    transport_id: u64,
+    head_first: &[(u64, f64)],
+) -> bool {
+    if !add_cargo_passenger_chain(entities, transport_id, head_first) {
+        return false;
     }
+    for &(member, _) in head_first {
+        if let Some(entity) = entities.get_mut(member) {
+            entity
+                .passenger_role_mut()
+                .set_inside_transport(transport_id, false);
+        }
+    }
+    true
 }
 
 /// The containment owner: an entity's passenger relation, true Cargo hold,
@@ -1057,7 +1072,7 @@ impl Simulation {
             &self.type_tech_levels,
             &self.house_alliances,
             &self.houses,
-            self.resolved_terrain.as_ref(),
+            self.map.resolved_terrain.as_ref(),
             &self.ares_tunnels,
             rules,
             passenger_id,
@@ -1162,7 +1177,7 @@ impl Simulation {
             &self.type_tech_levels,
             &self.house_alliances,
             &self.houses,
-            self.resolved_terrain.as_ref(),
+            self.map.resolved_terrain.as_ref(),
         )
     }
 }
@@ -1480,7 +1495,7 @@ pub(crate) fn board_passenger(
                     sound_id,
                     crate::sim::movement::ground_pose::object_get_coords(
                         passenger,
-                        sim.resolved_terrain.as_ref(),
+                        sim.map.resolved_terrain.as_ref(),
                     ),
                 )
             })
@@ -1530,7 +1545,7 @@ pub(crate) fn board_passenger(
                 &sim.houses,
                 &sim.ares_tunnels,
                 &sim.terrain_objects,
-                sim.resolved_terrain.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
                 sim.session.binary_frame(),
                 &mut sim.lifecycle_test_events,
                 pax_id,
@@ -1572,18 +1587,19 @@ pub(crate) fn board_passenger(
         .get(pax_id)
         .and_then(|pax| pax.passenger_role().transporter());
     if arm == BoardingArm::InfantryTransport {
-        sim.mark_boarded_transport_passenger(
-            pax_id,
-            carrier_id,
-            open_topped,
-            rules,
-            context.effects(),
-        );
+        mark_boarded_transport_passenger(&mut sim.substrate, pax_id, carrier_id, open_topped);
+        sim.apply_call_follow_ups(rules, context.effects());
+        debug_assert_rider_active(&sim.substrate.entities, pax_id, open_topped);
     }
     let boarded = if arm.building() {
         // A building's cargo shares VERA's carrier relation; Transporter
         // (`+0x11C`, `PassengerRole::transporter`) stays as it is.
-        sim.add_cargo_members(carrier_id, &[(pax_id, pax_size)], context.reborrow())
+        let _ = sim.techno_limbo_with_context(pax_id, context.reborrow());
+        add_cargo_members(
+            &mut sim.substrate.entities,
+            carrier_id,
+            &[(pax_id, pax_size)],
+        )
     } else {
         sim.add_passenger_with_context(carrier_id, &[(pax_id, pax_size)], context.reborrow())
     };
@@ -1608,7 +1624,9 @@ pub(crate) fn board_passenger(
             role.clear_carrier_relation();
             role.transporter = prior_transporter;
         }
-        let _ = sim.reveal_entity_with_context(pax_id, context);
+        if let Some(request) = current_reveal_request(&sim.substrate.entities, pax_id) {
+            let _ = sim.try_reveal_entity_with_context(pax_id, request, context);
+        }
         return false;
     }
     // Boarding keeps the passenger's TarCom and passive flag: neither arm
@@ -1639,8 +1657,24 @@ pub(crate) fn board_passenger(
         ));
     }
     if arm == BoardingArm::UnitTransport {
-        sim.mark_boarded_transport_passenger(pax_id, carrier_id, open_topped, rules, effects);
-        sim.open_topped_passengers_take_target(pax_id, None, rules, effects);
+        mark_boarded_transport_passenger(&mut sim.substrate, pax_id, carrier_id, open_topped);
+        sim.apply_call_follow_ups(rules, effects);
+        debug_assert_rider_active(&sim.substrate.entities, pax_id, open_topped);
+        open_topped_passengers_take_target(
+            &sim.substrate.entities,
+            &mut sim.substrate.call_follow_ups,
+            &sim.substrate.voxel_anims,
+            &sim.interner,
+            &sim.terrain_objects,
+            &sim.session,
+            &sim.house_alliances,
+            &sim.houses,
+            &sim.map,
+            pax_id,
+            None,
+            rules,
+        );
+        sim.apply_call_follow_ups(rules, effects);
     }
     true
 }
@@ -1678,9 +1712,11 @@ pub fn add_garrison_occupant(
         return Ok(false);
     };
     let owner = pax.owner();
-    let world =
-        crate::sim::movement::ground_pose::object_get_coords(pax, sim.resolved_terrain.as_ref())
-            .into();
+    let world = crate::sim::movement::ground_pose::object_get_coords(
+        pax,
+        sim.map.resolved_terrain.as_ref(),
+    )
+    .into();
     let Some(object) = sim.object_type(pax.type_ref(), rules) else {
         return Ok(false);
     };
@@ -1729,14 +1765,16 @@ pub fn add_garrison_occupant(
         &sim.interner,
         &sim.house_alliances,
         &mut sim.houses,
-        sim.resolved_terrain.as_ref(),
+        sim.map.resolved_terrain.as_ref(),
         building_id,
         rules,
         None,
     );
     // Wasm module `TransportEntered` and `PassengerAdded` in their garrison
     // form (RFC 0001 appendix 4.3, `value2` 1).
-    sim.raise_module_garrison_entered(rules, effects, building_id, pax_id, count);
+    for event in ModuleEvent::garrison_entered(building_id, pax_id, count) {
+        sim.raise_module_event(rules, effects, event);
+    }
     if count == 1 {
         let type_id = sim
             .substrate
@@ -1761,7 +1799,7 @@ pub fn add_garrison_occupant(
 
 /// Gunner caller dispatch to UnitClass +4D4 (746420). Temporal ownership
 /// moves first; its mode7 step precedes the final passenger IFVMode selector.
-fn receive_gunner(
+pub(crate) fn receive_gunner(
     interner: &StringInterner,
     session: &ScenarioSession,
     scenario_rng: &mut SimRng,
@@ -1977,6 +2015,77 @@ pub(crate) fn remove_gunner(
     }
 }
 
+impl Simulation {
+    /// [`hand_gunner_to_cargo_tail`] for the call follow-up applier
+    /// ([`CallFollowUp::GunnerHandOff`]), which a Tag's spring chain nests,
+    /// so its arguments stay out of that frame.
+    pub(crate) fn hand_gunner_to_cargo_tail(
+        &mut self,
+        rules: &RuleSet,
+        transport_id: u64,
+        removed: Option<u64>,
+    ) {
+        hand_gunner_to_cargo_tail(
+            &mut self.substrate,
+            &self.interner,
+            &self.session,
+            &mut self.scenario_rng,
+            &mut self.houses,
+            &mut self.power_states,
+            rules,
+            transport_id,
+            removed,
+        );
+    }
+}
+
+/// A rider's gunner hand-off once it has left `transport_id` for good
+/// ([`crate::sim::world::CallFollowUp::GunnerHandOff`]): RemoveGunner
+/// ([`remove_gunner`]) of `removed`, then the cargo's last passenger takes
+/// the seat ([`receive_gunner`]), as Phobos' `KillSelf` limbo arm and
+/// `EatPassengers` make them. Both calls keep their own Unit-only and
+/// `Gunner=` guards.
+pub(crate) fn hand_gunner_to_cargo_tail(
+    substrate: &mut ObjectSubstrate,
+    interner: &StringInterner,
+    session: &ScenarioSession,
+    rng: &mut SimRng,
+    houses: &mut Houses,
+    power_states: &mut PowerStates,
+    rules: &RuleSet,
+    transport_id: u64,
+    removed: Option<u64>,
+) {
+    remove_gunner(
+        substrate,
+        interner,
+        session,
+        rng,
+        houses,
+        power_states,
+        rules,
+        transport_id,
+        removed,
+    );
+    let last = substrate
+        .entities
+        .get(transport_id)
+        .and_then(|entity| entity.passenger_role().cargo())
+        .and_then(|cargo| cargo.passengers().last().copied());
+    if let Some(last) = last {
+        receive_gunner(
+            interner,
+            session,
+            rng,
+            substrate,
+            houses,
+            rules,
+            transport_id,
+            last,
+        );
+    }
+}
+
 /// Gunner caller dispatch to UnitClass +4D8 (7464E0). RemoveGunner always
 /// selects mode0 after optional temporal return/LetGo, even with no gunner.
 /// Receiving half of Unit746486..7464B8 /746561..74658F. These callbacks
@@ -2077,41 +2186,61 @@ pub(crate) fn open_topped_riders_follow(
     }
 }
 
-impl Simulation {
-    /// `TechnoClass::SetTargetForPassengers @ 0x00710550` behind its callers'
-    /// `OpenTopped=` test (`+0x5E4`): every passenger of an open-topped
-    /// `transport_id`, from the cargo head, takes `target` through its own
-    /// Assign_Target (vt+0x3C8). Callers: an order event with a target
-    /// (MEGAMISSION `0x004C749D`), the Stop event (`0x004C7650`, NULL),
-    /// DecideUnitFate (`0x0047240F`, NULL) and a unit boarding with riders of
-    /// its own (`0x0073A77C`, NULL). Techno Limbo's first-live OpenTopped
-    /// loop (`0x006F6BA0`) shares the same virtual target setter dispatch.
-    pub(crate) fn open_topped_passengers_take_target(
-        &mut self,
-        transport_id: u64,
-        target: Option<crate::sim::combat::TargetKind>,
-        rules: &RuleSet,
-        frame_effects: &mut FrameEffects<'_>,
-    ) {
-        let Some(transport) = self.substrate.entities.get(transport_id) else {
-            return;
-        };
-        if !self
-            .object_type(transport.type_ref(), rules)
-            .is_some_and(|object| object.open_topped)
-        {
-            return;
-        }
-        let passengers: Vec<u64> = transport
-            .passenger_role()
-            .cargo()
-            .map(|cargo| cargo.passengers.clone())
-            .unwrap_or_default();
-        for passenger in passengers {
-            // Original71056C dispatches each receiver's virtual+3C8, including
-            // Infantry51B1F0's synchronous action/path/latch effects.
-            let _ = self.assign_target_represented(passenger, target, rules, frame_effects);
-        }
+/// `TechnoClass::SetTargetForPassengers @ 0x00710550` behind its callers'
+/// `OpenTopped=` test (`+0x5E4`): every passenger of an open-topped
+/// `transport_id`, from the cargo head, takes `target` through its own
+/// Assign_Target (vt+0x3C8). Callers: an order event with a target
+/// (MEGAMISSION `0x004C749D`), the Stop event (`0x004C7650`, NULL),
+/// DecideUnitFate (`0x0047240F`, NULL) and a unit boarding with riders of
+/// its own (`0x0073A77C`, NULL). Techno Limbo's first-live OpenTopped
+/// loop (`0x006F6BA0`) shares the same virtual target setter dispatch.
+pub(crate) fn open_topped_passengers_take_target(
+    entities: &crate::sim::entity_store::EntityStore,
+    call_follow_ups: &mut CallFollowUps,
+    voxel_anims: &VoxelAnimStore,
+    interner: &StringInterner,
+    terrain_objects: &TerrainObjectStore,
+    session: &ScenarioSession,
+    alliances: &HouseAlliances,
+    houses: &Houses,
+    map: &WorldMap,
+    transport_id: u64,
+    target: Option<crate::sim::combat::TargetKind>,
+    rules: &RuleSet,
+) {
+    let Some(transport) = entities.get(transport_id) else {
+        return;
+    };
+    if !interner
+        .object_type(transport.type_ref(), rules)
+        .is_some_and(|object| object.open_topped)
+    {
+        return;
+    }
+    let passengers: Vec<u64> = transport
+        .passenger_role()
+        .cargo()
+        .map(|cargo| cargo.passengers.clone())
+        .unwrap_or_default();
+    for passenger in passengers {
+        // Original71056C dispatches each receiver's virtual+3C8, including
+        // Infantry51B1F0's synchronous action/path/latch effects.
+        let _ = crate::sim::mission::authority::leave_target_represented(
+            entities,
+            &mut *call_follow_ups,
+            voxel_anims,
+            interner,
+            terrain_objects,
+            session,
+            alliances,
+            houses,
+            map.resolved_terrain.as_ref(),
+            map.overlay_grid.as_ref(),
+            passenger,
+            target,
+            rules,
+            false,
+        );
     }
 }
 
@@ -2124,6 +2253,17 @@ fn is_at_or_below_red_hp(current: i32, strength: i32, condition_red: f64) -> boo
             crate::sim::combat::Health::new(current).compare_ratio(strength, condition_red),
             Less | Equal | Unordered
         )
+}
+
+/// Map buildings that pass between the civilian house and their first occupant's house.
+pub(crate) fn uses_civilian_garrison_ownership(
+    levels: &crate::sim::world::TypeTechLevels,
+    building: &GameEntity,
+    object: &ObjectType,
+) -> bool {
+    building.category() == EntityCategory::Structure
+        && object.can_be_occupied
+        && levels.get(object) == -1
 }
 
 /// Building AI4401A3 and CheckAutoSellOrCivilian458200. Only map garrisons
@@ -2143,10 +2283,7 @@ pub(crate) fn reconcile_civilian_garrison_owner_for_building(
     let Some(object) = sim.object_type(building.type_ref(), rules) else {
         return false;
     };
-    if building.category() != EntityCategory::Structure
-        || !object.can_be_occupied
-        || sim.object_tech_level(object) != -1
-    {
+    if !uses_civilian_garrison_ownership(&sim.type_tech_levels, building, object) {
         return false;
     }
     if is_at_or_below_red_hp(
@@ -2202,10 +2339,10 @@ pub(crate) fn reconcile_civilian_garrison_owner_for_building(
             &mut sim.projectiles,
             &mut sim.waves,
             &mut sim.expiry_listeners,
-            &mut sim.resolved_terrain,
-            &sim.shared_cell_dummy,
-            &mut sim.overlay_grid,
-            &mut sim.smudge_grid,
+            &mut sim.map.resolved_terrain,
+            &sim.map.shared_cell_dummy,
+            &mut sim.map.overlay_grid,
+            &mut sim.map.smudge_grid,
             &mut sim.dirty_cells,
             &sim.power_states,
             &mut sim.alpha_shapes,
@@ -2253,10 +2390,10 @@ pub(crate) fn reconcile_civilian_garrison_owner_for_building(
             &mut sim.projectiles,
             &mut sim.waves,
             &mut sim.expiry_listeners,
-            &mut sim.resolved_terrain,
-            &sim.shared_cell_dummy,
-            &mut sim.overlay_grid,
-            &mut sim.smudge_grid,
+            &mut sim.map.resolved_terrain,
+            &sim.map.shared_cell_dummy,
+            &mut sim.map.overlay_grid,
+            &mut sim.map.smudge_grid,
             &mut sim.dirty_cells,
             &sim.power_states,
             &mut sim.alpha_shapes,
@@ -2443,13 +2580,11 @@ ConditionYellow=50%
             sim.reveal_entity_with_rules(stable_id, rules),
             RevealOutcome::Revealed { .. }
         ));
-        if sim.resolved_terrain.is_some() {
+        if sim.map.resolved_terrain.is_some() {
             assert!(
                 sim.substrate
                     .entities
-                    .get(stable_id)
-                    .unwrap()
-                    .cached_spatial_threat()
+                    .cached_spatial_threat(stable_id)
                     .is_some(),
                 "admitted fixture Unlimbo publishes Techno+508"
             );
@@ -2503,13 +2638,11 @@ ConditionYellow=50%
             }),
             0,
         );
-        if sim.resolved_terrain.is_some() {
+        if sim.map.resolved_terrain.is_some() {
             assert!(
                 sim.substrate
                     .entities
-                    .get(stable_id)
-                    .unwrap()
-                    .cached_spatial_threat()
+                    .cached_spatial_threat(stable_id)
                     .is_some(),
                 "admitted fixture Unlimbo publishes Techno+508"
             );

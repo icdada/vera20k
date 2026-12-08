@@ -249,11 +249,11 @@ fn scene(type_name: &str) -> (Simulation, RuleSet, u64) {
         &mut sim.terrain_objects,
         &mut sim.houses,
         &mut sim.movement_pass_cache,
-        &mut sim.resolved_terrain,
-        &mut sim.shared_cell_dummy,
-        &mut sim.real_cell_bridge_flags_0x1180,
-        &mut sim.dynamic_terrain_cells,
-        &mut sim.ice_cracks,
+        &mut sim.map.resolved_terrain,
+        &mut sim.map.shared_cell_dummy,
+        &mut sim.map.real_cell_bridge_flags_0x1180,
+        &mut sim.map.dynamic_terrain_cells,
+        &mut sim.map.ice_cracks,
         test_flat_ground_grid(16),
     );
     crate::sim::arena_fixture::supply_native_map(&mut sim);
@@ -287,7 +287,7 @@ fn turret_events(rules: &RuleSet, sim: &Simulation, id: u64) -> Vec<String> {
 }
 
 fn latch(entities: &crate::sim::entity_store::EntityStore, id: u64) -> bool {
-    entities.get(id).unwrap().turret_rotate_latch.is_armed()
+    entities.turret_rotate_latch(id).unwrap().is_armed()
 }
 
 fn tick(sim: &mut Simulation, rules: &RuleSet) {
@@ -338,16 +338,14 @@ fn the_latch_is_hashed_state_and_load_rebuilds_the_handle() {
     let live = sim.state_hash();
     sim.substrate
         .entities
-        .get_mut(id)
+        .turret_rotate_latch_mut_for_test(id)
         .unwrap()
-        .turret_rotate_latch
         .set_for_test(true);
     assert_ne!(sim.state_hash(), live, "the loop's latch is hashed");
     sim.substrate
         .entities
-        .get_mut(id)
+        .turret_rotate_latch_mut_for_test(id)
         .unwrap()
-        .turret_rotate_latch
         .set_for_test(false);
     assert_eq!(sim.state_hash(), live);
 
@@ -359,9 +357,8 @@ fn the_latch_is_hashed_state_and_load_rebuilds_the_handle() {
         !restored
             .substrate
             .entities
-            .get(id)
+            .turret_rotate_latch(id)
             .unwrap()
-            .turret_rotate_latch
             .is_armed(),
         "the saved bit itself round-trips"
     );
@@ -373,9 +370,8 @@ fn the_latch_is_hashed_state_and_load_rebuilds_the_handle() {
         !restored
             .substrate
             .entities
-            .get(id)
+            .turret_rotate_latch(id)
             .unwrap()
-            .turret_rotate_latch
             .is_armed(),
         "Load must preserve the saved unarmed latch"
     );
@@ -416,7 +412,7 @@ struct TurretBoundary {
 impl SoundBoundary for TurretBoundary {
     fn consume(&mut self, sim: ClientWorld<'_>, _rules: &RuleSet, events: &[SimSoundEvent]) {
         assert_eq!(
-            sim.entities().get(self.id).unwrap().mission.ai_counter(),
+            sim.entities().mission_ai_counter(self.id).unwrap(),
             self.ai_counter
         );
         let owner = turret_rotate_sound_owner(self.id);
@@ -459,7 +455,7 @@ fn voice_precedes_turret_controls_and_each_control_reaches_its_native_boundary()
         delivered: Cell::new(0),
         batches: RefCell::default(),
         id,
-        ai_counter: sim.substrate.entities.get(id).unwrap().mission.ai_counter(),
+        ai_counter: sim.substrate.entities.mission_ai_counter(id).unwrap(),
     };
     let effects = FrameEffects::for_sound(&mut boundary);
     sim.object_ai_visit_one_with_effects(
@@ -480,7 +476,7 @@ fn voice_precedes_turret_controls_and_each_control_reaches_its_native_boundary()
     boundary.delivered.set(0);
     boundary.batches.borrow_mut().clear();
     let mut release = TurretBoundary {
-        ai_counter: sim.substrate.entities.get(id).unwrap().mission.ai_counter(),
+        ai_counter: sim.substrate.entities.mission_ai_counter(id).unwrap(),
         ..boundary
     };
     sim.uninit_with_context(
@@ -546,9 +542,8 @@ fn turret_rotate_sound_matches_native_control_corpus() {
         entity.position.set_exact_z_leptons_for_test(Some(z));
         sim.substrate
             .entities
-            .get_mut(id)
+            .turret_rotate_latch_mut_for_test(id)
             .unwrap()
-            .turret_rotate_latch
             .set_for_test(history["initial_latch"].as_bool().unwrap());
         for visit in history["visits"].as_array().unwrap() {
             let prior = latch(sim.entities(), id);
@@ -557,7 +552,7 @@ fn turret_rotate_sound_matches_native_control_corpus() {
                 delivered: Cell::new(0),
                 batches: RefCell::default(),
                 id,
-                ai_counter: sim.substrate.entities.get(id).unwrap().mission.ai_counter(),
+                ai_counter: sim.substrate.entities.mission_ai_counter(id).unwrap(),
             };
             visit_turret_rotate_sound(
                 &mut sim.substrate.entities,
@@ -567,7 +562,7 @@ fn turret_rotate_sound_matches_native_control_corpus() {
                 &sim.house_alliances,
                 &mut sim.sound_events,
                 &sim.houses,
-                sim.resolved_terrain.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
                 &sim.super_weapons,
                 id,
                 visit["sample"].as_u64().unwrap() != 0,
@@ -615,8 +610,9 @@ fn turret_rotate_sound_matches_native_control_corpus() {
                 if call["call"] == "coordinate" || call["call"] == "play" {
                     let world = looping_sound_owner_coord(
                         &sim.substrate.entities,
+                        &sim.bombs,
                         &sim.substrate.anims,
-                        sim.resolved_terrain.as_ref(),
+                        sim.map.resolved_terrain.as_ref(),
                         turret_rotate_sound_owner(id),
                     )
                     .unwrap();
@@ -648,7 +644,7 @@ fn turret_rotate_sound_matches_native_control_corpus() {
             &sim.house_alliances,
             &mut sim.sound_events,
             &sim.houses,
-            sim.resolved_terrain.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
             &sim.super_weapons,
             id,
             &mut FrameEffects::default(),
@@ -698,6 +694,7 @@ fn retail_rules() -> Option<RuleSet> {
 /// Cannon's own turret facing — the `FacingClass` slot
 /// `BuildingClass::Mission_Attack` aims — is the whole rotation input.
 #[test]
+#[ignore = "slow; CI runs it"]
 fn retail_grand_cannon_starts_and_releases_its_retail_cue() {
     let Some(rules) = retail_rules() else {
         return;
@@ -707,11 +704,11 @@ fn retail_grand_cannon_starts_and_releases_its_retail_cue() {
         &mut sim.terrain_objects,
         &mut sim.houses,
         &mut sim.movement_pass_cache,
-        &mut sim.resolved_terrain,
-        &mut sim.shared_cell_dummy,
-        &mut sim.real_cell_bridge_flags_0x1180,
-        &mut sim.dynamic_terrain_cells,
-        &mut sim.ice_cracks,
+        &mut sim.map.resolved_terrain,
+        &mut sim.map.shared_cell_dummy,
+        &mut sim.map.real_cell_bridge_flags_0x1180,
+        &mut sim.map.dynamic_terrain_cells,
+        &mut sim.map.ice_cracks,
         test_flat_ground_grid(32),
     );
     crate::sim::arena_fixture::supply_native_map(&mut sim);
@@ -750,6 +747,7 @@ fn retail_grand_cannon_starts_and_releases_its_retail_cue() {
 /// and the target through its production setter. Everything the sound observes
 /// — the aim, the sample, the block, the handle effects — is production.
 #[test]
+#[ignore = "slow; CI runs it"]
 fn a_retail_grand_cannons_mission_aim_starts_and_releases_the_retail_cue() {
     let Some(rules) = retail_rules() else {
         return;
@@ -759,11 +757,11 @@ fn a_retail_grand_cannons_mission_aim_starts_and_releases_the_retail_cue() {
         &mut sim.terrain_objects,
         &mut sim.houses,
         &mut sim.movement_pass_cache,
-        &mut sim.resolved_terrain,
-        &mut sim.shared_cell_dummy,
-        &mut sim.real_cell_bridge_flags_0x1180,
-        &mut sim.dynamic_terrain_cells,
-        &mut sim.ice_cracks,
+        &mut sim.map.resolved_terrain,
+        &mut sim.map.shared_cell_dummy,
+        &mut sim.map.real_cell_bridge_flags_0x1180,
+        &mut sim.map.dynamic_terrain_cells,
+        &mut sim.map.ice_cracks,
         test_flat_ground_grid(32),
     );
     crate::sim::arena_fixture::supply_native_map(&mut sim);

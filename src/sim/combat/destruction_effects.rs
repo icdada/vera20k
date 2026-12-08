@@ -81,6 +81,9 @@ use crate::map::resolved_terrain::SharedCellDummy;
 use crate::sim::anim_class::EffectAnims;
 use crate::sim::anim_class::clear_building_damage_fire_slots;
 use crate::sim::anim_class::spawn_anim_at_world_with_constructor;
+use crate::sim::ares_tiberium::ares_tiberium_explosive_anim;
+use crate::sim::ares_tiberium::ares_unit_tiberium_explosive;
+use crate::sim::ares_tiberium_storage::ares_destroy_refinery_storage;
 use crate::sim::dirty_cells::DirtyCells;
 use crate::sim::entity_store::EntityStore;
 use crate::sim::houses::Houses;
@@ -93,6 +96,7 @@ use crate::sim::overlay_grid::OverlayGrid;
 use crate::sim::particles::spawn::construct_destroy_smoke;
 use crate::sim::projectile::ProjectileStore;
 use crate::sim::scenario_session::ScenarioSession;
+use crate::sim::sensor_lifecycle::ares_sensor_array_dispatch;
 use crate::sim::smudge_grid::SmudgeGrid;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::wave::WaveStore;
@@ -751,10 +755,10 @@ impl Simulation {
                 &mut self.waves,
                 &mut self.houses,
                 &self.effect_anims,
-                &mut self.resolved_terrain,
-                &self.shared_cell_dummy,
-                &mut self.overlay_grid,
-                &mut self.smudge_grid,
+                &mut self.map.resolved_terrain,
+                &self.map.shared_cell_dummy,
+                &mut self.map.overlay_grid,
+                &mut self.map.smudge_grid,
                 &mut self.dirty_cells,
                 &mut self.alpha_shapes,
                 rules,
@@ -769,8 +773,51 @@ impl Simulation {
             // (`sim::ares_tiberium`). It sits inside this block: with no
             // `Explosion=` entry, JLE `0x00738695` goes straight to
             // `0x00738801` and the hook never runs.
-            if rules.ares() {
-                self.ares_unit_tiberium_explosive(unit_id, rules, registry, effects);
+            if rules.ares()
+                && let Some(blast) = ares_unit_tiberium_explosive(
+                    &self.substrate.entities,
+                    &mut self.interner,
+                    &self.session,
+                    &self.map,
+                    unit_id,
+                    rules,
+                )
+            {
+                if let Some((warhead, warhead_ref)) = blast.warhead {
+                    // 1004BE4D..1004BE59: DamageArea(coord, sum, unit, warhead, 0, NULL).
+                    let coord = blast.coord;
+                    super::world_receiver::apply_area_damage(
+                        self,
+                        rules,
+                        registry,
+                        crate::sim::projectile::ProjectileCoord::new(coord.x, coord.y, coord.z),
+                        blast.damage,
+                        warhead,
+                        false,
+                        (unit_id, None, warhead_ref),
+                        effects,
+                    );
+                }
+                ares_tiberium_explosive_anim(
+                    &mut self.substrate,
+                    &mut self.interner,
+                    &mut self.terrain_objects,
+                    &self.ore_growth_config,
+                    &mut self.ore_growth_state,
+                    &self.session,
+                    &self.object_placement_scope,
+                    &mut self.scenario_rng,
+                    &mut self.native_unique_ids,
+                    &mut self.lifecycle_test_events,
+                    &mut self.sound_events,
+                    &mut self.projectiles,
+                    &mut self.waves,
+                    &mut self.map,
+                    &mut self.dirty_cells,
+                    &mut self.alpha_shapes,
+                    blast.coord,
+                    rules,
+                );
             }
         }
         if !object.destroy_anims.is_empty() {
@@ -792,10 +839,10 @@ impl Simulation {
                 &mut self.waves,
                 &mut self.houses,
                 &self.effect_anims,
-                &mut self.resolved_terrain,
-                &self.shared_cell_dummy,
-                &mut self.overlay_grid,
-                &mut self.smudge_grid,
+                &mut self.map.resolved_terrain,
+                &self.map.shared_cell_dummy,
+                &mut self.map.overlay_grid,
+                &mut self.map.smudge_grid,
                 &mut self.dirty_cells,
                 &mut self.alpha_shapes,
                 rules,
@@ -920,10 +967,10 @@ impl Simulation {
             &mut self.projectiles,
             &mut self.waves,
             &mut self.expiry_listeners,
-            &mut self.resolved_terrain,
-            &self.shared_cell_dummy,
-            &mut self.overlay_grid,
-            &mut self.smudge_grid,
+            &mut self.map.resolved_terrain,
+            &self.map.shared_cell_dummy,
+            &mut self.map.overlay_grid,
+            &mut self.map.smudge_grid,
             &mut self.dirty_cells,
             &self.power_states,
             &mut self.alpha_shapes,
@@ -940,12 +987,22 @@ impl Simulation {
         // Ares Destroy_SensorArray10016CA0 (hook4416A2) removes an active
         // sensor array ahead of the gap and RevealToAll steps.
         if rules.ares() {
-            self.ares_sensor_array_dispatch(
+            ares_sensor_array_dispatch(
+                &self.substrate.occupancy,
+                &mut self.substrate.entities,
+                &mut self.substrate.call_follow_ups,
+                &self.interner,
+                &self.session,
+                &mut self.fog,
+                &mut self.lifecycle_outputs,
+                &self.houses,
+                &self.power_states,
                 building_id,
                 false,
                 rules,
                 Some(rules.overlay_registry()),
             );
+            self.apply_call_follow_ups(rules, effects);
         }
         let Some(entity) = self.substrate.entities.get(building_id) else {
             return;
@@ -987,8 +1044,8 @@ impl Simulation {
                 &self.house_alliances,
                 &mut self.houses,
                 &self.reveal_viewers,
-                &self.path_grid,
-                self.resolved_terrain.as_ref(),
+                &self.map.path_grid,
+                self.map.resolved_terrain.as_ref(),
                 &mut self.dirty_cells,
                 &mut self.power_states,
                 &self.trigger_runtime,
@@ -1037,7 +1094,7 @@ impl Simulation {
                     cell_grid(
                         self.playfield_bounds(),
                         self.playfield_size_height(),
-                        self.resolved_terrain.as_ref(),
+                        self.map.resolved_terrain.as_ref(),
                     ),
                     &mut self.scenario_rng,
                     i32::from(cell_rx) * 256 + 0x80,
@@ -1064,10 +1121,10 @@ impl Simulation {
                     &mut self.waves,
                     &mut self.houses,
                     &self.effect_anims,
-                    &mut self.resolved_terrain,
-                    &self.shared_cell_dummy,
-                    &mut self.overlay_grid,
-                    &mut self.smudge_grid,
+                    &mut self.map.resolved_terrain,
+                    &self.map.shared_cell_dummy,
+                    &mut self.map.overlay_grid,
+                    &mut self.map.smudge_grid,
                     &mut self.dirty_cells,
                     &mut self.alpha_shapes,
                     rules,
@@ -1097,6 +1154,7 @@ impl Simulation {
                 let (x, y) = (location.x.wrapping_add(dx), location.y.wrapping_add(dy));
                 // Without terrain or for a slope past the table, the Z stays.
                 let z = self
+                    .map
                     .resolved_terrain
                     .as_ref()
                     .and_then(|terrain| {
@@ -1118,12 +1176,12 @@ impl Simulation {
                     })
                     .unwrap_or(location.z);
                 let coord = AnimWorldCoord { x, y, z };
-                let explosive = self.resolved_terrain.as_ref().is_some_and(|terrain| {
+                let explosive = self.map.resolved_terrain.as_ref().is_some_and(|terrain| {
                     let cell = crate::map::resolved_terrain::NativeCellQuery::canonical(terrain)
                         .lookup_world(coord.x, coord.y);
                     cell_overlay(
-                        self.resolved_terrain.as_ref(),
-                        self.overlay_grid.as_ref(),
+                        self.map.resolved_terrain.as_ref(),
+                        self.map.overlay_grid.as_ref(),
                         cell,
                     )
                     .overlay_id
@@ -1156,10 +1214,10 @@ impl Simulation {
                         &mut self.waves,
                         &mut self.houses,
                         &self.effect_anims,
-                        &mut self.resolved_terrain,
-                        &self.shared_cell_dummy,
-                        &mut self.overlay_grid,
-                        &mut self.smudge_grid,
+                        &mut self.map.resolved_terrain,
+                        &self.map.shared_cell_dummy,
+                        &mut self.map.overlay_grid,
+                        &mut self.map.smudge_grid,
                         &mut self.dirty_cells,
                         &mut self.alpha_shapes,
                         rules,
@@ -1178,7 +1236,32 @@ impl Simulation {
         // (`RuleSet::ares_form`), as everything that fills the store. The
         // stock spill has no store to read without it.
         if rules.ares_form() {
-            self.ares_destroy_refinery_storage(building_id, rules);
+            ares_destroy_refinery_storage(
+                self.playfield_bounds(),
+                self.playfield_size_height(),
+                self.object_placement_scope_depth(),
+                &mut self.substrate,
+                &mut self.interner,
+                &mut self.terrain_objects,
+                &self.ore_growth_config,
+                &mut self.ore_growth_state,
+                &self.session,
+                &self.debug_tools,
+                &mut self.scenario_rng,
+                &mut self.native_unique_ids,
+                &mut self.load_objects,
+                &mut self.lifecycle_test_events,
+                &mut self.sound_events,
+                &mut self.lighting_sources,
+                &mut self.projectiles,
+                &mut self.waves,
+                &mut self.houses,
+                &mut self.map,
+                &mut self.dirty_cells,
+                &mut self.alpha_shapes,
+                building_id,
+                rules,
+            );
         }
 
         // 12. `0x00441C3D..0x00441CA9`: the fuse (`+0x528`) restarts at the
@@ -1191,14 +1274,14 @@ impl Simulation {
         // and a zero timer from the frame, Value kept (`0x00441C8F..0x00441CA9`).
         let outlives = object.explodes || selling;
         let frame = self.session.binary_frame() as i32;
-        if let Some(building) = self.substrate.entities.get_mut(building_id) {
+        if let Some((building, stage)) = self.substrate.entities.get_mut_with_stage(building_id) {
             building
                 .building
                 .pending_c4_detonation
                 .arm_destruction(frame, if outlives { 0 } else { 8 });
             if outlives {
-                let value = building.native_stage().value();
-                building.restart_native_stage(value, frame, 0);
+                let value = stage.value();
+                stage.restart(value, frame, 0);
             }
         }
 
@@ -1256,10 +1339,10 @@ impl Simulation {
                 &mut self.waves,
                 &mut self.houses,
                 &self.effect_anims,
-                &mut self.resolved_terrain,
-                &self.shared_cell_dummy,
-                &mut self.overlay_grid,
-                &mut self.smudge_grid,
+                &mut self.map.resolved_terrain,
+                &self.map.shared_cell_dummy,
+                &mut self.map.overlay_grid,
+                &mut self.map.smudge_grid,
                 &mut self.dirty_cells,
                 &mut self.alpha_shapes,
                 rules,
@@ -1279,8 +1362,8 @@ impl Simulation {
             &mut self.lifecycle_test_events,
             &mut self.projectiles,
             &mut self.waves,
-            &self.resolved_terrain,
-            self.smudge_grid.as_ref(),
+            &self.map.resolved_terrain,
+            self.map.smudge_grid.as_ref(),
             &mut self.alpha_shapes,
             building_id,
             rules,

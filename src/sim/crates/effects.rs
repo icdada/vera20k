@@ -17,13 +17,16 @@ use crate::map::resolved_terrain::SharedCellDummy;
 use crate::rules::object_type::ObjectCategory;
 use crate::rules::ruleset::RuleSet;
 use crate::sim::anim_class::spawn::spawn_named_anim;
+use crate::sim::cell_rect::PlayfieldBounds;
 use crate::sim::combat::veterancy;
 use crate::sim::components::DriveCoord;
 use crate::sim::dirty_cells::DirtyCells;
+use crate::sim::entity_store::EntityStore;
 use crate::sim::find_nearby_cell::nearby_passable_cell;
 use crate::sim::houses::Houses;
 use crate::sim::intern::InternedId;
 use crate::sim::intern::StringInterner;
+use crate::sim::light_sources::LightingSources;
 use crate::sim::movement::ground_pose::position_world_coord;
 use crate::sim::native_identity::NativeUniqueIdCursor;
 use crate::sim::ore_growth::OreGrowthConfig;
@@ -41,12 +44,16 @@ use crate::sim::world::CallFollowUps;
 use crate::sim::world::DamageNote;
 use crate::sim::world::FrameChannel;
 use crate::sim::world::FrameEffects;
+use crate::sim::world::LoadObjectLifecycle;
 use crate::sim::world::ObjectSubstrate;
 use crate::sim::world::SimSoundEvent;
 use crate::sim::world::Simulation;
+use crate::sim::world::WorldMap;
 use crate::sim::world::cell_grid;
 use crate::sim::world::display_layers::DisplayLayer;
+use crate::sim::world::gated::DebugTools;
 use crate::sim::world::gated::LifecycleTestEvents;
+use crate::sim::world::publish_tiberium_cells;
 use crate::util::native_x87::{MaskedX87Chop53 as X87, NativeF64Bits, distance_3d_leptons};
 
 /// Which `Techno` double a multiplier crate raises.
@@ -74,6 +81,97 @@ pub(crate) struct CrateMultipliers {
     armor: NativeF64Bits,
     #[serde(default = "one")]
     firepower: NativeF64Bits,
+    /// VERA's Upgrade Crate Limit (`GameOptions::upgrade_crate_limit`): how
+    /// often the object took each upgrade crate, by [`UpgradeKind`]. Counted
+    /// only while the option is on; gamemd's own arms read the multipliers.
+    #[serde(default)]
+    levels: [u16; STOCK_UPGRADE_KINDS],
+    /// VERA's Extra Upgrade Crates (`GameOptions::extra_upgrade_crates`): how
+    /// often the object took the Range, Rate of Fire, HP and Healing crates.
+    #[serde(default)]
+    extra_levels: [u16; UPGRADE_KINDS - STOCK_UPGRADE_KINDS],
+}
+
+/// The upgrade crates an object keeps a count of: gamemd's Armor, Firepower
+/// and Speed under VERA's Upgrade Crate Limit, and VERA's Extra Upgrade
+/// Crates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpgradeKind {
+    Armor = 0,
+    Firepower = 1,
+    Speed = 2,
+    /// +25% weapon range a crate.
+    Range = 3,
+    /// +25% rate of fire a crate.
+    RateOfFire = 4,
+    /// +50% hit points a crate: the damage taken is divided through the
+    /// Armor crate's multiplier.
+    Hp = 5,
+    /// 2% of Strength healed every [`HEAL_PERIOD`] frames a crate.
+    Healing = 6,
+}
+
+pub const UPGRADE_KINDS: usize = 7;
+/// gamemd's three, which [`CrateMultipliers::levels`] counts.
+const STOCK_UPGRADE_KINDS: usize = 3;
+
+impl UpgradeKind {
+    pub const ALL: [Self; UPGRADE_KINDS] = [
+        Self::Armor,
+        Self::Firepower,
+        Self::Speed,
+        Self::Range,
+        Self::RateOfFire,
+        Self::Hp,
+        Self::Healing,
+    ];
+}
+
+/// The extra kinds' steps a crate: +25% range, +25% rate of fire, +50% hit
+/// points, and 2% of Strength healed every [`HEAL_PERIOD`] frames.
+const RANGE_STEP: f64 = 0.25;
+const ROF_STEP: f64 = 0.25;
+const HP_STEP: f64 = 0.5;
+pub(crate) const HEAL_PERIOD: u32 = 45;
+const HEAL_PERCENT: i32 = 2;
+
+/// A stack of Speed crates ends at three times the speed.
+const SPEED_STACK_CAP: f64 = 3.0;
+
+/// The multiplier of `level` upgrade crates of `magnitude`: each crate adds
+/// the first one's bonus (`1 + level * (magnitude - 1)`), and a magnitude
+/// below one multiplies `level` times (plain products, which round alike on
+/// every platform), down to a thousandth.
+fn stacked_factor(magnitude: f64, level: u16) -> f64 {
+    const FLOOR: f64 = 1e-3;
+    if level == 0 || magnitude.is_nan() {
+        return 1.0;
+    }
+    if magnitude >= 1.0 {
+        return (1.0 + f64::from(level) * (magnitude - 1.0)).min(f64::MAX);
+    }
+    let mut factor = 1.0;
+    for _ in 0..level {
+        factor *= magnitude;
+        if factor < FLOOR {
+            return FLOOR;
+        }
+    }
+    factor
+}
+
+/// The ratio one more Speed crate of `magnitude` multiplies an object's
+/// crate speed by, at `level` crates taken ([`SPEED_STACK_CAP`] at most).
+pub(crate) fn speed_level_ratio(magnitude: NativeF64Bits, level: u16) -> f64 {
+    let m = f64::from_bits(magnitude.bits());
+    let factor = |n: u16| stacked_factor(m, n).clamp(0.1, SPEED_STACK_CAP);
+    factor(level.saturating_add(1)) / factor(level)
+}
+
+/// Whether one more Speed crate of `magnitude` still changes the speed of an
+/// object at `level` crates: false once the stack is at its cap.
+pub(crate) fn speed_crate_changes(magnitude: NativeF64Bits, level: u16) -> bool {
+    (speed_level_ratio(magnitude, level) - 1.0).abs() > 1e-9
 }
 
 fn one() -> NativeF64Bits {
@@ -86,11 +184,93 @@ impl Default for CrateMultipliers {
         Self {
             armor: NativeF64Bits::ONE,
             firepower: NativeF64Bits::ONE,
+            levels: [0; STOCK_UPGRADE_KINDS],
+            extra_levels: [0; UPGRADE_KINDS - STOCK_UPGRADE_KINDS],
         }
     }
 }
 
 impl CrateMultipliers {
+    /// How many `kind` crates the object took under the Upgrade Crate Limit
+    /// or Extra Upgrade Crates.
+    pub(crate) fn level(&self, kind: UpgradeKind) -> u16 {
+        let index = kind as usize;
+        match index.checked_sub(STOCK_UPGRADE_KINDS) {
+            None => self.levels[index],
+            Some(extra) => self.extra_levels[extra],
+        }
+    }
+
+    /// Every kind taken at least once, with its count.
+    pub fn upgrades(&self) -> impl Iterator<Item = (UpgradeKind, u16)> + '_ {
+        UpgradeKind::ALL
+            .into_iter()
+            .map(|kind| (kind, self.level(kind)))
+            .filter(|(_, level)| *level > 0)
+    }
+
+    /// Whether the object took any counted upgrade crate.
+    pub(crate) fn has_levels(&self) -> bool {
+        self.levels != [0; STOCK_UPGRADE_KINDS]
+            || self.extra_levels != [0; UPGRADE_KINDS - STOCK_UPGRADE_KINDS]
+    }
+
+    /// The stock kinds' counts, for the state hash.
+    pub(crate) const fn levels(&self) -> [u16; STOCK_UPGRADE_KINDS] {
+        self.levels
+    }
+
+    /// The extra kinds' counts, for the state hash.
+    pub(crate) const fn extra_levels(&self) -> [u16; UPGRADE_KINDS - STOCK_UPGRADE_KINDS] {
+        self.extra_levels
+    }
+
+    /// One more `kind` crate taken.
+    pub(crate) fn bump(&mut self, kind: UpgradeKind) {
+        let index = kind as usize;
+        let level = match index.checked_sub(STOCK_UPGRADE_KINDS) {
+            None => &mut self.levels[index],
+            Some(extra) => &mut self.extra_levels[extra],
+        };
+        *level = level.saturating_add(1);
+    }
+
+    /// Test seam: `kind` at `level` crates, the factors it scales with it.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn set_level_for_test(&mut self, kind: UpgradeKind, level: u16) {
+        let index = kind as usize;
+        match index.checked_sub(STOCK_UPGRADE_KINDS) {
+            None => self.levels[index] = level,
+            Some(extra) => self.extra_levels[extra] = level,
+        }
+    }
+
+    /// Whether the object took any Range crate.
+    pub(crate) fn has_range(&self) -> bool {
+        self.level(UpgradeKind::Range) > 0
+    }
+
+    /// The weapon range factor of the Range crates taken.
+    pub(crate) fn range_factor(&self) -> f64 {
+        1.0 + RANGE_STEP * f64::from(self.level(UpgradeKind::Range))
+    }
+
+    /// The rearm delay factor of the Rate of Fire crates taken: exactly 1.0
+    /// without one.
+    pub(crate) fn rof_factor(&self) -> f64 {
+        1.0 / (1.0 + ROF_STEP * f64::from(self.level(UpgradeKind::RateOfFire)))
+    }
+
+    /// The hit points the Healing crates taken heal every [`HEAL_PERIOD`]
+    /// frames out of `strength`; 0 without one.
+    pub(crate) fn heal_amount(&self, strength: i32) -> i32 {
+        let level = i32::from(self.level(UpgradeKind::Healing));
+        if level == 0 {
+            return 0;
+        }
+        (strength.saturating_mul(HEAL_PERCENT).saturating_mul(level) / 100).max(1)
+    }
+
     /// Permanent armor crate baseline (Ares Ext+88), never an AE product:
     /// `Techno+0x158` itself in a game Ares doesn't play in.
     pub(crate) const fn crate_armor(self) -> NativeF64Bits {
@@ -168,6 +348,11 @@ pub(crate) fn apply_cloak_crate(
 /// objects, in the Ground set's order rather than gamemd's sorted vector's
 /// (`DisplayLayers::submit`); the arm announces when one of them is the
 /// local player (`vt+0x3C` then `0x0050B6F0`, `0x00482E7F..0x00482E8D`).
+///
+/// `limit` is VERA's Upgrade Crate Limit (`GameOptions::upgrade_crate_limit`):
+/// `None` plays gamemd's arm; `Some(n)` lets an object below `n` crates of
+/// this kind take one more, each adding the first one's bonus
+/// ([`stacked_factor`]).
 pub(crate) fn apply_multiplier_crate(
     substrate: &mut ObjectSubstrate,
     rules: &RuleSet,
@@ -176,6 +361,86 @@ pub(crate) fn apply_multiplier_crate(
     radius: i32,
     magnitude: NativeF64Bits,
     which: Multiplier,
+    limit: Option<u16>,
+) -> Vec<InternedId> {
+    let ares = rules.ares_form();
+    let mut changed_owners = Vec::new();
+    let kind = match which {
+        Multiplier::Armor => UpgradeKind::Armor,
+        Multiplier::Firepower => UpgradeKind::Firepower,
+    };
+    for id in ground_members_in_radius(substrate, center, radius) {
+        let Some(entity) = substrate.entities.get_mut(id) else {
+            continue;
+        };
+        let multipliers = &mut entity.seldom.crate_multipliers;
+        let level = multipliers.level(kind);
+        let slot = match which {
+            Multiplier::Armor => &mut multipliers.armor,
+            Multiplier::Firepower => &mut multipliers.firepower,
+        };
+        match limit {
+            None => {
+                if *slot != NativeF64Bits::ONE {
+                    continue;
+                }
+                *slot = X87::store_f64_masked_chop(X87::mul(
+                    X87::load_f64(magnitude),
+                    X87::load_f64(*slot),
+                ));
+            }
+            Some(limit) => {
+                if level >= limit {
+                    continue;
+                }
+                let m = f64::from_bits(magnitude.bits());
+                let ratio = stacked_factor(m, level.saturating_add(1)) / stacked_factor(m, level);
+                let value = (f64::from_bits(slot.bits()) * ratio).min(f64::MAX);
+                *slot = NativeF64Bits::from_bits(value.to_bits());
+                multipliers.bump(kind);
+            }
+        }
+        // Ares Armor2@1005F870 writes Ext+88 then calls RecalculateStats
+        // @1005F89D; Firepower2 (1005F970, hook 0x483226) does the same for
+        // Ext+80 at 1005F997. Both store the magnitude into a 1.0 slot, the
+        // product above, and aggregate before the recipient callback/next
+        // actor (Ares Crates.cpp).
+        if ares {
+            entity.recompute_ares_attached_stats(rules, interner);
+        }
+        let owner = entity.owner();
+        if !changed_owners.contains(&owner) {
+            changed_owners.push(owner);
+        }
+    }
+    changed_owners
+}
+
+/// The self-heal step's amount with the Healing crates' `crate_heal` (VERA's
+/// Extra Upgrade Crates) at `current` of `strength` hit points: the stock
+/// pulse alone without one, else both together up to Strength, so a frame
+/// where both heal never lifts an object past it.
+pub(crate) fn with_crate_heal(amount: i32, crate_heal: i32, current: i32, strength: i32) -> i32 {
+    if crate_heal <= 0 || current <= 0 || current >= strength {
+        return amount;
+    }
+    amount.saturating_add(crate_heal).min(strength - current)
+}
+
+/// VERA's Extra Upgrade Crates: the Range, Rate of Fire, HP or Healing
+/// crate for every object strictly inside the radius below `limit` crates
+/// of `kind`, walked as the Armor arm walks them. HP multiplies the Armor
+/// crate's multiplier by the next step's share (1 + n * 0.5), so the damage
+/// taken is divided; the other kinds are read from the count where they act.
+/// Returns the owners of the changed objects.
+pub(crate) fn apply_extra_crate(
+    substrate: &mut ObjectSubstrate,
+    rules: &RuleSet,
+    interner: &StringInterner,
+    center: DriveCoord,
+    radius: i32,
+    kind: UpgradeKind,
+    limit: u16,
 ) -> Vec<InternedId> {
     let ares = rules.ares_form();
     let mut changed_owners = Vec::new();
@@ -183,21 +448,20 @@ pub(crate) fn apply_multiplier_crate(
         let Some(entity) = substrate.entities.get_mut(id) else {
             continue;
         };
-        let slot = match which {
-            Multiplier::Armor => &mut entity.seldom.crate_multipliers.armor,
-            Multiplier::Firepower => &mut entity.seldom.crate_multipliers.firepower,
-        };
-        if *slot != NativeF64Bits::ONE {
+        let multipliers = &mut entity.seldom.crate_multipliers;
+        let level = multipliers.level(kind);
+        if level >= limit {
             continue;
         }
-        *slot =
-            X87::store_f64_masked_chop(X87::mul(X87::load_f64(magnitude), X87::load_f64(*slot)));
-        // Ares Armor2@1005F870 writes Ext+88 then calls RecalculateStats
-        // @1005F89D; Firepower2 (1005F970, hook 0x483226) does the same for
-        // Ext+80 at 1005F997. Both store the magnitude into a 1.0 slot, the
-        // product above, and aggregate before the recipient callback/next
-        // actor (Ares Crates.cpp).
-        if ares {
+        if kind == UpgradeKind::Hp {
+            let step = |n: u16| 1.0 + HP_STEP * f64::from(n);
+            let value = (f64::from_bits(multipliers.armor.bits())
+                * (step(level.saturating_add(1)) / step(level)))
+            .min(f64::MAX);
+            multipliers.armor = NativeF64Bits::from_bits(value.to_bits());
+        }
+        multipliers.bump(kind);
+        if ares && kind == UpgradeKind::Hp {
             entity.recompute_ares_attached_stats(rules, interner);
         }
         let owner = entity.owner();
@@ -275,49 +539,69 @@ pub(super) fn apply_veteran_crate(
 /// same-house Techno receives `Health - Type.Strength` through
 /// `ReceiveDamage(&amount, 0, C4Warhead=, NULL, 1, 1, NULL)`. Each receiver
 /// finishes before the next live slot, collector owner, type and health read.
-pub(super) fn apply_heal_base_crate(
-    sim: &mut Simulation,
-    rules: &RuleSet,
-    registry: Option<&crate::rules::overlay_types::OverlayTypeRegistry>,
-    collector: u64,
-    frame_effects: &mut FrameEffects<'_>,
-) {
-    let warhead = sim.interner.intern(&rules.bridge_warheads.c4_name);
-    let mut index = 0;
-    while let Some(&id) = sim.logic_order().get(index) {
-        index += 1;
-        // Non-Techno Logic members have their own stores. The native loop
-        // tests the collector's Techno bit, not the recipient's category.
-        let Some(entity) = sim.substrate.entities.get(id) else {
-            continue;
-        };
-        let Some(collector) = sim.substrate.entities.get(collector) else {
-            break;
-        };
-        if entity.owner() != collector.owner() {
-            continue;
+///
+/// The arm's world caller (`pickup_crate`) walks it: each receiver
+/// [`Self::next`] answers goes through `commit_direct_damage_receiver`
+/// before the next read.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct HealBaseWalk {
+    /// The Logic slot the walk reads next.
+    index: usize,
+    /// `[CombatDamage] C4Warhead=`.
+    warhead: InternedId,
+}
+
+impl HealBaseWalk {
+    /// The walk from the first Logic slot, with `C4Warhead=` interned.
+    #[must_use = "walk it: next, then commit_direct_damage_receiver each receiver"]
+    pub(super) fn new(interner: &mut StringInterner, rules: &RuleSet) -> Self {
+        Self {
+            index: 0,
+            warhead: interner.intern(&rules.bridge_warheads.c4_name),
         }
-        let Some(object_type) = sim.object_type(entity.type_ref(), rules) else {
-            continue;
-        };
-        let amount = entity.health.current().wrapping_sub(object_type.strength);
-        sim.commit_direct_damage_receiver(
-            rules,
-            registry,
-            crate::sim::combat::EntityDamageEvent::direct_receiver(
+    }
+
+    /// The next same-house Techno's healing receiver, read from the live
+    /// Logic vector and the world as the last receiver left them. `None` at
+    /// the vector's end or once `collector` is gone (the native loop breaks).
+    #[must_use = "commit_direct_damage_receiver the receiver"]
+    pub(super) fn next(
+        &mut self,
+        logic: &[u64],
+        entities: &EntityStore,
+        interner: &StringInterner,
+        rules: &RuleSet,
+        collector: u64,
+    ) -> Option<crate::sim::combat::EntityDamageEvent> {
+        while let Some(&id) = logic.get(self.index) {
+            self.index += 1;
+            // Non-Techno Logic members have their own stores. The native loop
+            // tests the collector's Techno bit, not the recipient's category.
+            let Some(entity) = entities.get(id) else {
+                continue;
+            };
+            let collector = entities.get(collector)?;
+            if entity.owner() != collector.owner() {
+                continue;
+            }
+            let Some(object_type) = interner.object_type(entity.type_ref(), rules) else {
+                continue;
+            };
+            let amount = entity.health.current().wrapping_sub(object_type.strength);
+            return Some(crate::sim::combat::EntityDamageEvent::direct_receiver(
                 id,
                 amount,
                 0,
                 crate::sim::combat::RAD_NO_ATTACKER,
                 None,
-                warhead,
+                self.warhead,
                 crate::sim::combat::ReceiverCallFlags {
                     ignore_defenses: true,
                     arg6: true,
                 },
-            ),
-            frame_effects,
-        );
+            ));
+        }
+        None
     }
 }
 
@@ -414,7 +698,28 @@ pub(super) fn apply_gas_crate(
 /// `RandomRanged(0, 0x300)` leptons away — two draws per loop pass, with no
 /// validity retry, so a refused cell still spends its pair.
 pub(super) fn apply_tiberium_crate(
-    sim: &mut Simulation,
+    playfield_bounds: Option<PlayfieldBounds>,
+    playfield_size_height: Option<i32>,
+    object_placement_scope_depth: u32,
+    substrate: &mut ObjectSubstrate,
+    interner: &mut StringInterner,
+    terrain_objects: &mut TerrainObjectStore,
+    ore_growth_config: &OreGrowthConfig,
+    ore_growth_state: &mut OreGrowthState,
+    session: &ScenarioSession,
+    debug_tools: &DebugTools,
+    rng: &mut SimRng,
+    native_unique_ids_slot: &mut Option<NativeUniqueIdCursor>,
+    load_objects: &mut LoadObjectLifecycle,
+    lifecycle_test_events: &mut LifecycleTestEvents,
+    sounds: &mut FrameChannel<SimSoundEvent>,
+    lighting_sources: &mut LightingSources,
+    projectiles: &mut ProjectileStore,
+    waves: &mut WaveStore,
+    houses: &Houses,
+    map: &mut WorldMap,
+    dirty_cells: &mut DirtyCells,
+    alpha_shapes: &mut AlphaShapes,
     rules: &RuleSet,
     registry: &crate::rules::overlay_types::OverlayTypeRegistry,
     cell: (i16, i16),
@@ -426,9 +731,9 @@ pub(super) fn apply_tiberium_crate(
     // `IncreaseTiberium(type, 1)` at `0x00481ED3..0x00481ED8`, so the arm
     // never abandons on the draw.
     let cell_grid = crate::sim::world::cell_grid(
-        sim.playfield_bounds(),
-        sim.playfield_size_height(),
-        sim.resolved_terrain.as_ref(),
+        playfield_bounds,
+        playfield_size_height,
+        map.resolved_terrain.as_ref(),
     );
     let tiberium_count = rules.tiberium_types.len();
     if tiberium_count == 0 {
@@ -437,9 +742,7 @@ pub(super) fn apply_tiberium_crate(
         // the arm (and its RNG) alone instead.
         return Ok(());
     }
-    let drawn = sim
-        .scenario_rng
-        .next_range_i32_inclusive(0, tiberium_count as i32 - 1);
+    let drawn = rng.next_range_i32_inclusive(0, tiberium_count as i32 - 1);
     // Unpinned: past 256 ore types `u8::try_from` fails where native keeps
     // indexing the type array with the raw value; VERA drops the arm there.
     let Ok(type_index) = u8::try_from(if drawn == 1 { 0 } else { drawn }) else {
@@ -457,7 +760,28 @@ pub(super) fn apply_tiberium_crate(
     let mut placed_cells = Vec::new();
     let result = (|| {
         if let Some(placement) = crate::sim::tiberium::place_tiberium(
-            sim,
+            playfield_bounds,
+            playfield_size_height,
+            object_placement_scope_depth,
+            substrate,
+            interner,
+            terrain_objects,
+            ore_growth_config,
+            ore_growth_state,
+            session,
+            debug_tools,
+            rng,
+            native_unique_ids_slot,
+            load_objects,
+            lifecycle_test_events,
+            sounds,
+            lighting_sources,
+            projectiles,
+            waves,
+            houses,
+            map,
+            dirty_cells,
+            alpha_shapes,
             rules,
             registry,
             (pickup_x, pickup_y),
@@ -467,12 +791,12 @@ pub(super) fn apply_tiberium_crate(
             placed_cells.push(placement.cell());
         }
         //481EDD..481F68 keeps every distance/direction draw on refused cells.
-        let count = sim.scenario_rng.next_range_i32_inclusive(10, 20);
+        let count = rng.next_range_i32_inclusive(10, 20);
         for _ in 0..count.max(0) {
-            let distance = sim.scenario_rng.next_range_i32_inclusive(0, 0x300);
+            let distance = rng.next_range_i32_inclusive(0, 0x300);
             let (x, y) = crate::sim::combat::inviso_scatter::random_direction_coord(
                 cell_grid,
-                &mut sim.scenario_rng,
+                &mut *rng,
                 base.x,
                 base.y,
                 distance,
@@ -486,9 +810,35 @@ pub(super) fn apply_tiberium_crate(
                     .try_into()
                     .unwrap_or(u16::MAX),
             );
-            if let Some(placement) =
-                crate::sim::tiberium::place_tiberium(sim, rules, registry, target, type_id, 1)?
-            {
+            if let Some(placement) = crate::sim::tiberium::place_tiberium(
+                playfield_bounds,
+                playfield_size_height,
+                object_placement_scope_depth,
+                substrate,
+                interner,
+                terrain_objects,
+                ore_growth_config,
+                ore_growth_state,
+                session,
+                debug_tools,
+                rng,
+                native_unique_ids_slot,
+                load_objects,
+                lifecycle_test_events,
+                sounds,
+                lighting_sources,
+                projectiles,
+                waves,
+                houses,
+                map,
+                dirty_cells,
+                alpha_shapes,
+                rules,
+                registry,
+                target,
+                type_id,
+                1,
+            )? {
                 placed_cells.push(placement.cell());
             }
         }
@@ -496,7 +846,22 @@ pub(super) fn apply_tiberium_crate(
     })();
     // Keep the existing batch publication even when malformed input stops a
     // later selection. Completed constructor writes remain authoritative.
-    sim.publish_tiberium_cells(rules, registry, &placed_cells);
+    publish_tiberium_cells(
+        playfield_bounds,
+        &substrate.entities,
+        &*interner,
+        object_placement_scope_depth,
+        &mut map.zone_grid,
+        &mut map.path_grid,
+        &mut map.structure_navigation_cells,
+        &mut map.resolved_terrain,
+        map.bridge_state.as_ref(),
+        &mut map.overlay_grid,
+        &mut *dirty_cells,
+        rules,
+        registry,
+        &placed_cells,
+    );
     result
 }
 
@@ -553,7 +918,7 @@ pub(super) fn apply_explosion_crate(
             cell_grid(
                 sim.playfield_bounds(),
                 sim.playfield_size_height(),
-                sim.resolved_terrain.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
             ),
             &mut sim.scenario_rng,
             center.x,
@@ -584,8 +949,8 @@ pub(super) fn apply_explosion_crate(
         if let Some(effect) = crate::sim::combat::detonation_anim::explosion_effect(
             &mut sim.interner,
             &mut sim.scenario_rng,
-            sim.resolved_terrain.as_ref(),
-            &sim.shared_cell_dummy,
+            sim.map.resolved_terrain.as_ref(),
+            &sim.map.shared_cell_dummy,
             &sim.lightning_storm,
             rules,
             warhead,
@@ -611,10 +976,10 @@ pub(super) fn apply_explosion_crate(
                 &mut sim.waves,
                 &mut sim.houses,
                 &sim.effect_anims,
-                &mut sim.resolved_terrain,
-                &sim.shared_cell_dummy,
-                &mut sim.overlay_grid,
-                &mut sim.smudge_grid,
+                &mut sim.map.resolved_terrain,
+                &sim.map.shared_cell_dummy,
+                &mut sim.map.overlay_grid,
+                &mut sim.map.smudge_grid,
                 &mut sim.dirty_cells,
                 &mut sim.alpha_shapes,
                 rules,
@@ -882,7 +1247,7 @@ pub(super) fn choose_unit_crate_type<'r>(
     if chosen.is_some() {
         return chosen;
     }
-    let human = house.is_controlled_by_human(session.rule_policy());
+    let player_rules = house.uses_player_rules(session.rule_policy());
     let bases = session.game_options().bases;
     let ids = rules.type_array_ids(ObjectCategory::Vehicle);
     let eligible = |candidate: &crate::rules::object_type::ObjectType| {
@@ -891,7 +1256,7 @@ pub(super) fn choose_unit_crate_type<'r>(
             .base_unit_types
             .iter()
             .any(|base| base.eq_ignore_ascii_case(&candidate.id));
-        candidate.crate_goodie && (!is_base_unit || (bases && (human || preempted)))
+        candidate.crate_goodie && (!is_base_unit || (bases && (player_rules || preempted)))
     };
     let any_eligible = ids.iter().any(|id| {
         rules
@@ -978,10 +1343,10 @@ pub(super) fn place_unit_crate(
                 &sim.substrate.raw_cell_occupation,
                 &sim.substrate.entities,
                 &sim.terrain_objects,
-                sim.zone_grid.as_ref(),
-                sim.path_grid.as_deref(),
-                sim.resolved_terrain.as_ref(),
-                sim.overlay_grid.as_ref(),
+                sim.map.zone_grid.as_ref(),
+                sim.map.path_grid.as_deref(),
+                sim.map.resolved_terrain.as_ref(),
+                sim.map.overlay_grid.as_ref(),
                 sim.session.binary_frame(),
                 (i32::from(rx), i32::from(ry)),
                 NearbyArgs::plain(
@@ -1018,4 +1383,42 @@ pub(super) fn place_unit_crate(
     }
     sim.discard_constructed_limbo(id, rules, frame_effects);
     UnitCrateOutcome::FellBackToMoney
+}
+
+#[cfg(all(test, tests_sim_c_g))]
+mod extra_upgrade_tests {
+    use super::*;
+
+    /// Range and rate-of-fire crates scale from identity; Healing heals 2%
+    /// of Strength a crate, at least 1.
+    #[test]
+    fn range_rof_and_healing_crates_scale_from_identity() {
+        let mut m = CrateMultipliers::default();
+        assert!(!m.has_range() && !m.has_levels());
+        assert_eq!(m.rof_factor(), 1.0);
+        assert_eq!(m.heal_amount(200), 0);
+        m.bump(UpgradeKind::Range);
+        m.bump(UpgradeKind::Range);
+        m.bump(UpgradeKind::RateOfFire);
+        m.bump(UpgradeKind::Healing);
+        assert_eq!(m.range_factor(), 1.5);
+        assert_eq!(m.rof_factor(), 0.8);
+        assert_eq!(m.heal_amount(200), 4);
+        assert_eq!(m.heal_amount(10), 1);
+        assert_eq!(m.levels(), [0; STOCK_UPGRADE_KINDS]);
+        assert_eq!(m.extra_levels(), [2, 1, 0, 1]);
+    }
+
+    /// A Healing crate's heal on the stock self-heal pulse's frame stops at
+    /// Strength, so the pulse (which runs while below it) cannot lift an
+    /// object past it; without a crate heal the stock amount is untouched.
+    #[test]
+    fn healing_crates_and_the_stock_pulse_stop_at_strength() {
+        assert_eq!(with_crate_heal(1, 7, 99, 100), 1);
+        assert_eq!(with_crate_heal(1, 7, 80, 100), 8);
+        assert_eq!(with_crate_heal(0, 7, 96, 100), 4);
+        assert_eq!(with_crate_heal(1, 0, 99, 100), 1);
+        assert_eq!(with_crate_heal(1, 7, 100, 100), 1);
+        assert_eq!(with_crate_heal(0, 7, 0, 100), 0);
+    }
 }

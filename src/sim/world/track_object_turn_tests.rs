@@ -10,6 +10,7 @@ use crate::sim::movement::DriveLocomotionRuntime;
 use crate::sim::movement::current_speed_for_test;
 use crate::sim::movement::drive_track;
 use crate::sim::movement::locomotor::LocomotorState;
+use crate::sim::sensor_lifecycle::add_unit_sensors_at_current;
 #[cfg(any(test, feature = "test-support"))]
 use crate::sim::world::sim_frame_upkeep::install_fixture_path_grid;
 use crate::sim::world::sim_state_access::install_resolved_terrain_for_new_map;
@@ -32,7 +33,6 @@ fn fixture() -> (Simulation, RuleSet) {
     entity.lifecycle.set_in_limbo_for_test(false);
     entity.lifecycle.set_cell_marked_for_test(true);
     entity.set_is_voxel_for_test(false);
-    entity.mover_facts.set_drive_accelerates_for_test(false);
     entity.locomotor = Some(LocomotorState::for_test_kind(LocomotorKind::Drive));
     assert!(
         entity
@@ -49,7 +49,7 @@ fn fixture() -> (Simulation, RuleSet) {
     );
     // The accepted head (10,9) was the route's last cell, so Foot+5E0 holds
     // no word beyond it: the committed head alone models the route.
-    *sim.interner = crate::sim::intern::test_interner();
+    sim.interner = crate::sim::intern::test_interner();
     // Drive ProcessMovement4B3673..368D stores the frame anchor and
     // duration. Active TrackProcess4B0F20 does not mutate that timer.
     entity
@@ -57,7 +57,12 @@ fn fixture() -> (Simulation, RuleSet) {
         .path_runtime_mut()
         .set_blocked_timer_for_test(crate::sim::timer::CdTimer::started(10, 9));
     sim.substrate.entities.insert(entity);
-    *sim.substrate.occupancy =
+    sim.substrate
+        .entities
+        .mover_facts_mut_for_test(1)
+        .unwrap()
+        .set_drive_accelerates_for_test(false);
+    sim.substrate.occupancy =
         crate::sim::occupancy::OccupancyGrid::rebuild(&sim.substrate.entities);
     crate::sim::arena_fixture::supply_native_map(&mut sim);
     spatial_threat_after_unlimbo(
@@ -65,7 +70,7 @@ fn fixture() -> (Simulation, RuleSet) {
         &sim.interner,
         &sim.house_alliances,
         &mut sim.houses,
-        sim.resolved_terrain.as_ref(),
+        sim.map.resolved_terrain.as_ref(),
         1,
         &rules,
         None,
@@ -73,8 +78,8 @@ fn fixture() -> (Simulation, RuleSet) {
     foot_neighbors_after_unlimbo(
         &mut sim.substrate,
         &sim.interner,
-        &sim.resolved_terrain,
-        &mut sim.overlay_grid,
+        &sim.map.resolved_terrain,
+        &mut sim.map.overlay_grid,
         1,
         &rules,
     );
@@ -178,7 +183,11 @@ fn terminal_sensor_receiver_finishes_before_shp_and_is_not_deferred_to_cell_chan
             progress
         ));
     };
-    entity.body_frame_counter.set_for_test(5);
+    sim.substrate
+        .entities
+        .body_frame_counter_mut_for_test(1)
+        .unwrap()
+        .set_for_test(5);
     sim.advance_live_object_turn(1, &rules, &mut techno_ai::ObjectAiCtx::default())
         .expect("fixture object turn must complete");
     let entity = sim.substrate.entities.get(1).unwrap();
@@ -187,11 +196,11 @@ fn terminal_sensor_receiver_finishes_before_shp_and_is_not_deferred_to_cell_chan
     assert!(entity.navigation.nav_com().is_none());
     assert!(crate::sim::movement::motion_query::is_moving(&entity) != Some(true));
     assert_eq!(
-        entity.body_frame_counter.get(),
+        sim.substrate.entities.body_frame_counter(1).unwrap().get(),
         5,
         "terminal retired movement before IdleRate=0 SHP admission"
     );
-    assert!(entity.foot_occupation_enabled());
+    assert!(sim.substrate.entities.foot_occupation_enabled(1));
     assert_eq!(
         sim.substrate.raw_cell_occupation.ground_bits(10, 10),
         0,
@@ -219,12 +228,24 @@ fn accepted_chain_runs_sensor_callback_and_consumes_more_paid_points_in_same_obj
             })
             .collect(),
     );
-    *sim.path_grid = Some(std::sync::Arc::new(
+    sim.map.path_grid = Some(std::sync::Arc::new(
         crate::sim::pathfinding::PathGrid::from_resolved_terrain(&terrain),
     ));
-    *sim.resolved_terrain = Some(terrain);
+    sim.map.resolved_terrain = Some(terrain);
     // The fixture inserts its unit already placed, so no Unlimbo stamped it.
-    sim.add_unit_sensors_at_current(1, &rules, None);
+    add_unit_sensors_at_current(
+        &sim.substrate.occupancy,
+        &mut sim.substrate.entities,
+        &mut sim.substrate.call_follow_ups,
+        &sim.interner,
+        &sim.session,
+        &mut sim.fog,
+        &mut sim.lifecycle_outputs,
+        &sim.houses,
+        1,
+        &rules,
+        None,
+    );
     let selection = drive_track::select_drive_track(32, 64, false).unwrap();
     assert!(selection.entry_index > 0);
     let entity = sim.substrate.entities.get_mut(1).unwrap();
@@ -349,7 +370,7 @@ fn first_process_after_command_applies_raw_head_once_without_a_paid_point_and_af
                 sim.substrate.raw_cell_occupation.ground_bits(10, 9) & 0x20,
                 0
             );
-            install_fixture_path_grid(&mut sim.path_grid, Some(&grid));
+            install_fixture_path_grid(&mut sim.map.path_grid, Some(&grid));
             sim.advance_live_object_turn(1, &rules, &mut techno_ai::ObjectAiCtx::default())
                 .expect("fixture object turn must complete");
             let entity = sim.substrate.entities.get(1).unwrap();
@@ -386,7 +407,7 @@ fn first_process_after_command_applies_raw_head_once_without_a_paid_point_and_af
                 0x20
             );
             sim.substrate.raw_cell_occupation.clear_ground(10, 9, 0x20);
-            install_fixture_path_grid(&mut sim.path_grid, Some(&grid));
+            install_fixture_path_grid(&mut sim.map.path_grid, Some(&grid));
             sim.advance_live_object_turn(1, &rules, &mut techno_ai::ObjectAiCtx::default())
                 .expect("fixture object turn must complete");
             assert_eq!(
@@ -450,10 +471,13 @@ fn terminal_arrival_resets_owner_speed_before_next_accelerating_move() {
         true,
         &mut crate::sim::world::FrameEffects::default(),
     ));
-    let entity = sim.substrate.entities.get_mut(1).unwrap();
-    entity.mover_facts.set_drive_accelerates_for_test(true);
+    sim.substrate
+        .entities
+        .mover_facts_mut_for_test(1)
+        .unwrap()
+        .set_drive_accelerates_for_test(true);
     // The first Process after the order requests the route from the grid.
-    install_fixture_path_grid(&mut sim.path_grid, Some(&grid));
+    install_fixture_path_grid(&mut sim.map.path_grid, Some(&grid));
     sim.advance_live_object_turn(1, &rules, &mut techno_ai::ObjectAiCtx::default())
         .expect("fixture object turn must complete");
     assert_eq!(
@@ -487,7 +511,7 @@ fn ship_fresh_claim_survives_next_object_visit_and_snapshot() {
         true,
         &mut crate::sim::world::FrameEffects::default(),
     ));
-    install_fixture_path_grid(&mut sim.path_grid, Some(&grid));
+    install_fixture_path_grid(&mut sim.map.path_grid, Some(&grid));
     let ctx = techno_ai::ObjectAiCtx::default;
     sim.advance_live_object_turn(1, &rules, &mut ctx())
         .expect("fixture object turn must complete");
@@ -504,13 +528,7 @@ fn ship_fresh_claim_survives_next_object_visit_and_snapshot() {
         .head_to()
         .unwrap();
     let mark = ((head.x / 256) as u16, (head.y / 256) as u16);
-    assert!(
-        !sim.substrate
-            .entities
-            .get(1)
-            .unwrap()
-            .foot_occupation_enabled()
-    );
+    assert!(!sim.substrate.entities.foot_occupation_enabled(1));
     sim.advance_live_object_turn(1, &rules, &mut ctx())
         .expect("fixture object turn must complete");
     let bytes = GameSnapshot::save(&sim, 0, 0, "ship_head", 0);
@@ -533,11 +551,11 @@ fn ordinary_default_passive_false_does_not_accept_a_chain() {
         &mut sim.terrain_objects,
         &mut sim.houses,
         &mut sim.movement_pass_cache,
-        &mut sim.resolved_terrain,
-        &mut sim.shared_cell_dummy,
-        &mut sim.real_cell_bridge_flags_0x1180,
-        &mut sim.dynamic_terrain_cells,
-        &mut sim.ice_cracks,
+        &mut sim.map.resolved_terrain,
+        &mut sim.map.shared_cell_dummy,
+        &mut sim.map.real_cell_bridge_flags_0x1180,
+        &mut sim.map.dynamic_terrain_cells,
+        &mut sim.map.ice_cracks,
         crate::map::resolved_terrain::test_flat_ground_grid(32),
     );
     let entity = sim.substrate.entities.get_mut(1).unwrap();

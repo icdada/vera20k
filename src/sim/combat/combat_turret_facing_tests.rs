@@ -69,7 +69,7 @@ fn retail_ifv_retargets_its_turret_during_an_unfinished_turn() {
             .into_iter()
             .map(|payload| CommandEnvelope::new(owner, sim.session.tick() + 1, payload))
             .collect();
-        let grid = path_grid_snapshot(&sim.path_grid);
+        let grid = path_grid_snapshot(&sim.map.path_grid);
         let output = sim.advance_tick(&orders, Some(rules), grid.as_deref(), None, 67);
         assert!(output.frame_committed, "the ordinary frame advances");
         output
@@ -89,14 +89,20 @@ fn retail_ifv_retargets_its_turret_during_an_unfinished_turn() {
         &TargetKind::Entity(first),
         &sim.substrate.entities,
         &sim.terrain_objects,
-        sim.resolved_terrain.as_ref(),
+        sim.map.resolved_terrain.as_ref(),
     )
     .unwrap();
     assert_eq!(
         actor.barrel_facing.as_ref().unwrap().destination(),
         first_aim
     );
-    assert!(actor.turret_rotation_latch.is_set());
+    assert!(
+        sim.substrate
+            .entities
+            .turret_rotation_latch(ifv)
+            .unwrap()
+            .is_set()
+    );
     assert!(
         actor
             .barrel_facing
@@ -118,7 +124,11 @@ fn retail_ifv_retargets_its_turret_during_an_unfinished_turn() {
         Some(TargetKind::Entity(second))
     );
     assert!(
-        actor.turret_rotation_latch.is_set(),
+        sim.substrate
+            .entities
+            .turret_rotation_latch(ifv)
+            .unwrap()
+            .is_set(),
         "retargeting did not clear the live latch"
     );
     assert!(
@@ -133,7 +143,7 @@ fn retail_ifv_retargets_its_turret_during_an_unfinished_turn() {
         &TargetKind::Entity(second),
         &sim.substrate.entities,
         &sim.terrain_objects,
-        sim.resolved_terrain.as_ref(),
+        sim.map.resolved_terrain.as_ref(),
     )
     .unwrap();
     assert_ne!(expected, first_aim);
@@ -141,6 +151,7 @@ fn retail_ifv_retargets_its_turret_during_an_unfinished_turn() {
         super::fire_error_world::FireSubject {
             occupancy: &sim.substrate.occupancy,
             entities: &sim.substrate.entities,
+            bombs: &sim.bombs,
             voxel_anims: &sim.substrate.voxel_anims,
             interner: &sim.interner,
             terrain_objects: &sim.terrain_objects,
@@ -148,8 +159,8 @@ fn retail_ifv_retargets_its_turret_during_an_unfinished_turn() {
             alliances: &sim.house_alliances,
             active_wave_links: &sim.active_wave_links,
             houses: &sim.houses,
-            terrain: sim.resolved_terrain.as_ref(),
-            overlays: sim.overlay_grid.as_ref(),
+            terrain: sim.map.resolved_terrain.as_ref(),
+            overlays: sim.map.overlay_grid.as_ref(),
             power_states: &sim.power_states,
             rules,
             fog: None,
@@ -222,7 +233,7 @@ fn spawn_target(sim: &mut Simulation, stable_id: u64, rx: u16, ry: u16) {
 /// construction and before Reveal/Unlimbo, which resolves identities now;
 /// cloning the interner only after reveal is too late.
 fn use_test_interner(sim: &mut Simulation) {
-    *sim.interner = crate::sim::intern::test_interner();
+    sim.interner = crate::sim::intern::test_interner();
 }
 
 // --- L2 unit_post shadow acceptance tests ---
@@ -336,7 +347,7 @@ fn save_load_round_trip_on_kill_tick() {
             e,
             &sim.substrate.entities,
             &sim.terrain_objects,
-            sim.resolved_terrain.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
             &rules,
             &sim.interner,
             sim.session.binary_frame(),
@@ -357,7 +368,7 @@ fn save_load_round_trip_on_kill_tick() {
 
     // Native in-scenario load restarts Scenario RNG from Seed0; isolate the
     // kill-tick/turret persistence hash on that same post-load cursor.
-    *sim.scenario_rng = crate::sim::rng::SimRng::new(0);
+    sim.scenario_rng = crate::sim::rng::SimRng::new(0);
     let hash_before = sim.state_hash();
     let bytes = GameSnapshot::save(&sim, 0, 0, "test_map", 0);
     let mut restored = GameSnapshot::load(&bytes).expect("load").sim;
@@ -366,7 +377,7 @@ fn save_load_round_trip_on_kill_tick() {
         &mut restored.terrain_objects,
         &mut restored.projectiles,
         &mut restored.waves,
-        restored.smudge_grid.as_ref(),
+        restored.map.smudge_grid.as_ref(),
     ); // the real post-deserialize step
     assert_eq!(
         restored.state_hash(),
@@ -462,6 +473,7 @@ fn gsi_08_03_homing_projectile_widens_the_fire_tolerance_to_0x1000() {
 }
 
 #[test]
+#[ignore = "slow; CI runs it"]
 fn gsi_08_04_voxel_turret_building_needs_an_exact_match_then_snaps_within_one_rot_step() {
     // `BuildingClass::GetFireError @ 0x00448010`..`0x00448045` narrows the
     // tolerance to `0x0000` when `BuildingTypeClass+0x16C5` (`TurretAnimIsVoxel=`)
@@ -631,9 +643,6 @@ fn turret_cadence_matches_the_original() {
         let hull_init = int("hull_init") as u16;
         unit.body_facing = FacingClass::new(hull_init, rot);
         unit.barrel_facing = Some(FacingClass::new(int("turret_init") as u16, rot));
-        unit.last_fire_frame.set_for_test(int("last_fire"));
-        unit.turret_rotation_latch
-            .set_for_test(int("latch_init") != 0);
         unit.set_unit_simple_deploy_for_test(int("deployed") != 0, false, false);
         unit.lift.set_swap_active_for_test(int("magnetron") != 0);
         let mut navcom = GameEntity::test_default(3, "MTNK", "Americans", 0, 0);
@@ -648,6 +657,16 @@ fn turret_cadence_matches_the_original() {
             unit.attack_target.set_for_test(Some(TargetKind::Entity(2)));
         }
         sim.substrate.entities.insert(unit);
+        sim.substrate
+            .entities
+            .last_fire_frame_mut_for_test(1)
+            .unwrap()
+            .set_for_test(int("last_fire"));
+        sim.substrate
+            .entities
+            .turret_rotation_latch_mut_for_test(1)
+            .unwrap()
+            .set_for_test(int("latch_init") != 0);
         sim.substrate.entities.insert(target);
         sim.substrate.entities.insert(navcom);
         use_test_interner(&mut sim);
@@ -697,9 +716,8 @@ fn turret_cadence_matches_the_original() {
                     "last_fire" => {
                         sim.substrate
                             .entities
-                            .get_mut(1)
+                            .last_fire_frame_mut_for_test(1)
                             .unwrap()
-                            .last_fire_frame
                             .set_for_test(value.as_i64().unwrap());
                     }
                     "hull_set" => {
@@ -713,7 +731,7 @@ fn turret_cadence_matches_the_original() {
                 sim.substrate.entities.get(1).unwrap(),
                 &sim.substrate.entities,
                 &sim.terrain_objects,
-                sim.resolved_terrain.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
                 &rules,
                 &sim.interner,
                 frame,
@@ -732,7 +750,11 @@ fn turret_cadence_matches_the_original() {
             let actual = (
                 barrel.current(frame),
                 barrel.destination(),
-                unit.turret_rotation_latch.is_set(),
+                sim.substrate
+                    .entities
+                    .turret_rotation_latch(1)
+                    .unwrap()
+                    .is_set(),
             );
             let turret = native["turret"].as_array().unwrap();
             let expected = (

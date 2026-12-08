@@ -13,33 +13,27 @@ use crate::sim::world::FrameEffects;
 use crate::sim::world::cell_content::cell_overlay;
 use crate::sim::world::sim_map_services::map_size_diamond;
 
-/// Already-admitted57BAA0/57CCF0 receiver. The area-damage caller owns strength RNG
-/// and detaches the original impact cell only when this driver returns true.
-pub(crate) fn damage_ordinary(
-    sim: &mut Simulation,
-    rules: &RuleSet,
-    input: CellCoord,
-    family: Family,
-    frame_effects: &mut FrameEffects<'_>,
-) -> Result<BodyResult, String> {
-    let mut live = LivePublication {
-        sim,
-        rules,
-        collapsed: false,
-        frame_effects: frame_effects.reborrow(),
-    };
-    let returned = ordinary_damage::damage(
-        &mut LiveOrdinary {
-            live: &mut live,
-            changed: false,
-        },
-        input,
-        family,
-    )?;
-    Ok(BodyResult {
-        returned,
-        collapsed: live.collapsed,
-    })
+impl LivePublication<'_> {
+    /// Already-admitted57BAA0/57CCF0 receiver. The area-damage caller owns strength RNG
+    /// and detaches the original impact cell only when this driver returns true.
+    pub(crate) fn damage_ordinary(
+        mut self,
+        input: CellCoord,
+        family: Family,
+    ) -> Result<BodyResult, String> {
+        let returned = ordinary_damage::damage(
+            &mut LiveOrdinary {
+                live: &mut self,
+                changed: false,
+            },
+            input,
+            family,
+        )?;
+        Ok(BodyResult {
+            returned,
+            collapsed: self.collapsed,
+        })
+    }
 }
 
 /// The caller has admitted Infantry PerCell2's live engineer/hut receiver.
@@ -124,8 +118,8 @@ struct LiveOrdinary<'a, 'world> {
 impl LiveOrdinary<'_, '_> {
     fn overlay_identity(&self, cell: Cell) -> i32 {
         cell_overlay(
-            self.live.sim.resolved_terrain.as_ref(),
-            self.live.sim.overlay_grid.as_ref(),
+            self.live.sim.map.resolved_terrain.as_ref(),
+            self.live.sim.map.overlay_grid.as_ref(),
             cell,
         )
         .overlay_id
@@ -215,7 +209,7 @@ impl RepairHost for LiveOrdinary<'_, '_> {
             .map(|_| ())
     }
     fn connectivity(&mut self) -> Result<(), String> {
-        self.live.rebuild_bridge_connectivity()
+        self.live.update_bridge_connectivity(true)
     }
     fn rebuild(&mut self, cells: &[CellCoord]) -> Result<(), String> {
         self.live.recalculate_bridge_zones(cells)
@@ -253,7 +247,7 @@ impl OrdinaryBridgeHost for LiveOrdinary<'_, '_> {
         }
         match self.live.real_coord(cell) {
             Some((x, y)) => {
-                if let Some(grid) = self.live.sim.overlay_grid.as_mut() {
+                if let Some(grid) = self.live.sim.map.overlay_grid.as_mut() {
                     grid.write_bridge_overlay_identity(x, y, overlay);
                 }
             }
@@ -279,7 +273,7 @@ impl OrdinaryBridgeHost for LiveOrdinary<'_, '_> {
         occupants::apply(self.live, cell, mode)
     }
     fn connectivity(&mut self) -> Result<(), String> {
-        self.live.rebuild_bridge_connectivity()
+        self.live.update_bridge_connectivity(true)
     }
     fn rebuild_rectangle(&mut self, rect: Rect) -> Result<(), String> {
         crate::sim::pathfinding::zone_incremental::recalculate_zone_rectangle(self.live, rect)
@@ -293,6 +287,10 @@ impl OrdinaryRepairHost for LiveOrdinary<'_, '_> {
 }
 
 impl OrdinaryDamageHost for LiveOrdinary<'_, '_> {
+    fn collapse_detached_spans(&self) -> bool {
+        self.live.rules.general.collapse_detached_bridges
+    }
+
     fn notify_span(&mut self, first: CellCoord, end: CellCoord) -> Result<(), String> {
         crate::sim::bridge_state::rim::visit_span_cells(first, end, |point| {
             let cell = self.live.lookup(point);

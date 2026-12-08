@@ -19,12 +19,12 @@ fn eligible_air_target(sim: &Simulation, rules: &RuleSet, aegis: u64) -> Option<
         &sim.interner,
         aegis,
         Some(&sim.fog),
-        sim.resolved_terrain.as_ref(),
+        sim.map.resolved_terrain.as_ref(),
         true,
         ScanMission::Guard,
-        sim.zone_grid.as_ref(),
+        sim.map.zone_grid.as_ref(),
         LineOfFireInputs {
-            overlay_grid: sim.overlay_grid.as_ref(),
+            overlay_grid: sim.map.overlay_grid.as_ref(),
             alliances: Some(&sim.house_alliances),
             ..Default::default()
         },
@@ -35,6 +35,7 @@ fn eligible_air_target(sim: &Simulation, rules: &RuleSet, aegis: u64) -> Option<
             occupancy: &sim.substrate.occupancy,
             raw_occupation: &sim.substrate.raw_cell_occupation,
             entities: &sim.substrate.entities,
+            bombs: &sim.bombs,
             voxel_anims: &sim.substrate.voxel_anims,
             interner: &sim.interner,
             type_tech_levels: &sim.type_tech_levels,
@@ -45,10 +46,11 @@ fn eligible_air_target(sim: &Simulation, rules: &RuleSet, aegis: u64) -> Option<
             active_wave_links: &sim.active_wave_links,
             teams: &sim.team_script_vm,
             houses: &sim.houses,
-            zone_grid: sim.zone_grid.as_ref(),
-            path_grid: sim.path_grid.as_deref(),
-            terrain: sim.resolved_terrain.as_ref(),
-            overlays: sim.overlay_grid.as_ref(),
+            bridge_state: sim.map.bridge_state.as_ref(),
+            zone_grid: sim.map.zone_grid.as_ref(),
+            path_grid: sim.map.path_grid.as_deref(),
+            terrain: sim.map.resolved_terrain.as_ref(),
+            overlays: sim.map.overlay_grid.as_ref(),
             power_states: &sim.power_states,
         }),
         None,
@@ -82,7 +84,7 @@ impl GuardScene {
         let mut sim = crate::sim::arena_fixture::rival_water_arena(&rules, 1284, 64);
         // The arena supplies terrain/navigation; establish this visibility
         // domain before Unlimbo can create source and border viewer planes.
-        *sim.fog = crate::sim::vision::FogState::new(64, 64);
+        sim.fog = crate::sim::vision::FogState::new(64, 64);
         sim.session
             .set_current_house_for_test(Some(sim.interner.intern("Americans")));
         let aegis = sim
@@ -105,7 +107,7 @@ impl GuardScene {
             assert_eq!(
                 crate::sim::occupancy::cell_list_layer_for_entity(
                     actor,
-                    sim.resolved_terrain.as_ref()
+                    sim.map.resolved_terrain.as_ref()
                 ),
                 None,
                 "the current Object layer is Air, independently of tracker membership"
@@ -120,8 +122,9 @@ impl GuardScene {
             MissionId::from_known(MissionType::Guard)
         );
         assert_eq!(source.attack_target.target(), None);
-        assert!(!source.passive_scan.acquired());
-        assert_eq!(source.passive_scan.last_scan_frame(), 0);
+        let scan = sim.substrate.entities.passive_scan(aegis).unwrap();
+        assert!(!scan.acquired());
+        assert_eq!(scan.last_scan_frame(), 0);
         // Supplied local visibility is map/session knowledge, not an installed
         // combat target or a replacement for the real scanner's eligibility gates.
         let owner = source.owner();
@@ -202,7 +205,13 @@ fn distributed_guard_normal_and_elite_cycle_live_targets_and_reset_only_burst() 
             assert_eq!(source.mission.current().known(), Some(MissionType::Guard));
             assert_eq!(source.attack_target.target(), None);
             assert!(
-                !source.passive_scan.acquired(),
+                !scene
+                    .sim
+                    .substrate
+                    .entities
+                    .passive_scan(scene.aegis)
+                    .unwrap()
+                    .acquired(),
                 "class NULL assignment clears passive acquisition"
             );
             // Ares TechnoClass_SetTarget_Burst (1005D320, hook 0x6FCF53)
@@ -238,7 +247,7 @@ fn distributed_guard_normal_and_elite_cycle_live_targets_and_reset_only_burst() 
                         && bullet.target()
                             == shot.target.projectile_target(
                                 &scene.sim.terrain_objects,
-                                scene.sim.resolved_terrain.as_ref(),
+                                scene.sim.map.resolved_terrain.as_ref(),
                             )
                 })
                 .expect("real returned Medusa remains targeted independently of shooter TarCom");
@@ -327,7 +336,13 @@ fn distributed_list_only_expiry_uses_common_broadcast_and_first_removal() {
         },
     ]);
     source.remember_distributed_fire_target(shot.target);
-    let timer = source.passive_scan.timer();
+    let timer = scene
+        .sim
+        .substrate
+        .entities
+        .passive_scan(scene.aegis)
+        .unwrap()
+        .timer();
     let rng = scene.sim.scenario_rng.state();
     let main = scene.sim.main_rng.state();
     let mapgen = scene.sim.mapgen_rng.state();
@@ -357,7 +372,16 @@ fn distributed_list_only_expiry_uses_common_broadcast_and_first_removal() {
         }]
     );
     assert!(source.distributed_fire_history().is_empty());
-    assert_eq!(source.passive_scan.timer(), timer);
+    assert_eq!(
+        scene
+            .sim
+            .substrate
+            .entities
+            .passive_scan(scene.aegis)
+            .unwrap()
+            .timer(),
+        timer
+    );
     assert_eq!(source.attack_target.target(), None);
     assert_eq!(scene.sim.scenario_rng.state(), rng);
     assert_eq!(scene.sim.main_rng.state(), main);
@@ -541,6 +565,7 @@ fn distributed_scan_preserves_retained_bucket_order_across_reentry_and_movement(
             scene.sim.playfield_bounds(),
             scene.sim.playfield_size_height(),
             &mut scene.sim.substrate,
+            &scene.sim.bombs,
             &scene.sim.interner,
             &scene.sim.type_tech_levels,
             &scene.sim.terrain_objects,
@@ -551,10 +576,10 @@ fn distributed_scan_preserves_retained_bucket_order_across_reentry_and_movement(
             &scene.sim.active_wave_links,
             &scene.sim.team_script_vm,
             &scene.sim.houses,
-            scene.sim.zone_grid.as_ref(),
-            scene.sim.path_grid.as_deref(),
-            scene.sim.resolved_terrain.as_ref(),
-            scene.sim.overlay_grid.as_ref(),
+            scene.sim.map.zone_grid.as_ref(),
+            scene.sim.map.path_grid.as_deref(),
+            scene.sim.map.resolved_terrain.as_ref(),
+            scene.sim.map.overlay_grid.as_ref(),
             &scene.sim.power_states,
             &scene.rules,
             None,
@@ -654,6 +679,7 @@ fn distributed_scan_preserves_retained_bucket_order_across_reentry_and_movement(
 /// action_lines_attack_prerequisites.json; a Direct caller supplies the valid
 /// explicit argument independently. Stock Cannon physics is unchanged.
 #[test]
+#[ignore = "slow; CI runs it"]
 fn distributed_failed_fireat_remembers_argument_but_unit_attack_bypasses_tail() {
     use crate::sim::combat::world_fire::FireVisit;
     let Some(retail) = crate::rules::retail_ini_fixture::retail_battle_rules_with_map_patch(
@@ -686,11 +712,10 @@ fn distributed_failed_fireat_remembers_argument_but_unit_attack_bypasses_tail() 
         );
         sim.substrate
             .entities
-            .get_mut(tank)
+            .passive_scan_mut_for_test(tank)
             .unwrap()
-            .passive_scan
             .set_passively_acquired_target_for_test(true);
-        let before = sim.substrate.entities.get(tank).unwrap().last_fire_frame;
+        let before = sim.substrate.entities.last_fire_frame(tank).unwrap();
         sim.commit_fire_visit(
             FireVisit::Direct {
                 id: tank,
@@ -708,12 +733,17 @@ fn distributed_failed_fireat_remembers_argument_but_unit_attack_bypasses_tail() 
         );
         let source = sim.substrate.entities.get(tank).unwrap();
         assert_eq!(
-            source.last_fire_frame, before,
+            sim.substrate.entities.last_fire_frame(tank).unwrap(),
+            before,
             "failed launch skips successful firing state"
         );
         assert_eq!(source.attack_target.target(), None);
         assert_eq!(
-            source.passive_scan.acquired(),
+            sim.substrate
+                .entities
+                .passive_scan(tank)
+                .unwrap()
+                .acquired(),
             attack,
             "only the non-Attack tail calls the same-target NULL setter"
         );
@@ -729,6 +759,7 @@ fn distributed_failed_fireat_remembers_argument_but_unit_attack_bypasses_tail() 
 }
 
 #[test]
+#[ignore = "slow; CI runs it"]
 fn distributed_building_attack_takes_the_common_history_tail() {
     use crate::sim::combat::world_fire::FireVisit;
     let Some(retail) = crate::rules::retail_ini_fixture::retail_battle_rules_with_map_patch(
@@ -779,6 +810,7 @@ fn distributed_building_attack_takes_the_common_history_tail() {
 }
 
 #[test]
+#[ignore = "slow; CI runs it"]
 fn distributed_collection_flat_entry_clears_but_class_early_return_preserves() {
     use crate::sim::game_entity::DistributedFireCandidate;
     let Some(mut scene) = GuardScene::new(false) else {
@@ -796,6 +828,7 @@ fn distributed_collection_flat_entry_clears_but_class_early_return_preserves() {
         scene.sim.playfield_bounds(),
         scene.sim.playfield_size_height(),
         &mut scene.sim.substrate,
+        &scene.sim.bombs,
         &scene.sim.interner,
         &scene.sim.type_tech_levels,
         &scene.sim.terrain_objects,
@@ -806,10 +839,10 @@ fn distributed_collection_flat_entry_clears_but_class_early_return_preserves() {
         &scene.sim.active_wave_links,
         &scene.sim.team_script_vm,
         &scene.sim.houses,
-        scene.sim.zone_grid.as_ref(),
-        scene.sim.path_grid.as_deref(),
-        scene.sim.resolved_terrain.as_ref(),
-        scene.sim.overlay_grid.as_ref(),
+        scene.sim.map.zone_grid.as_ref(),
+        scene.sim.map.path_grid.as_deref(),
+        scene.sim.map.resolved_terrain.as_ref(),
+        scene.sim.map.overlay_grid.as_ref(),
         &scene.sim.power_states,
         &scene.rules,
         None,
@@ -873,10 +906,10 @@ fn distributed_collection_flat_entry_clears_but_class_early_return_preserves() {
         &sim.interner,
         cow,
         Some(&sim.fog),
-        sim.resolved_terrain.as_ref(),
+        sim.map.resolved_terrain.as_ref(),
         true,
         ScanMission::Guard,
-        sim.zone_grid.as_ref(),
+        sim.map.zone_grid.as_ref(),
         LineOfFireInputs::default(),
         Some(crate::sim::combat::greatest_threat::ScanWorld {
             playfield_bounds: sim.playfield_bounds(),
@@ -885,6 +918,7 @@ fn distributed_collection_flat_entry_clears_but_class_early_return_preserves() {
             occupancy: &sim.substrate.occupancy,
             raw_occupation: &sim.substrate.raw_cell_occupation,
             entities: &sim.substrate.entities,
+            bombs: &sim.bombs,
             voxel_anims: &sim.substrate.voxel_anims,
             interner: &sim.interner,
             type_tech_levels: &sim.type_tech_levels,
@@ -895,10 +929,11 @@ fn distributed_collection_flat_entry_clears_but_class_early_return_preserves() {
             active_wave_links: &sim.active_wave_links,
             teams: &sim.team_script_vm,
             houses: &sim.houses,
-            zone_grid: sim.zone_grid.as_ref(),
-            path_grid: sim.path_grid.as_deref(),
-            terrain: sim.resolved_terrain.as_ref(),
-            overlays: sim.overlay_grid.as_ref(),
+            bridge_state: sim.map.bridge_state.as_ref(),
+            zone_grid: sim.map.zone_grid.as_ref(),
+            path_grid: sim.map.path_grid.as_deref(),
+            terrain: sim.map.resolved_terrain.as_ref(),
+            overlays: sim.map.overlay_grid.as_ref(),
             power_states: &sim.power_states,
         }),
         None,
@@ -912,6 +947,7 @@ fn distributed_collection_flat_entry_clears_but_class_early_return_preserves() {
             sim.playfield_bounds(),
             sim.playfield_size_height(),
             &mut sim.substrate,
+            &sim.bombs,
             &sim.interner,
             &sim.type_tech_levels,
             &sim.terrain_objects,
@@ -922,10 +958,10 @@ fn distributed_collection_flat_entry_clears_but_class_early_return_preserves() {
             &sim.active_wave_links,
             &sim.team_script_vm,
             &sim.houses,
-            sim.zone_grid.as_ref(),
-            sim.path_grid.as_deref(),
-            sim.resolved_terrain.as_ref(),
-            sim.overlay_grid.as_ref(),
+            sim.map.zone_grid.as_ref(),
+            sim.map.path_grid.as_deref(),
+            sim.map.resolved_terrain.as_ref(),
+            sim.map.overlay_grid.as_ref(),
             &sim.power_states,
             &rules,
             None,

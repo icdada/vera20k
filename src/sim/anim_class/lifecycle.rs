@@ -115,10 +115,10 @@ impl Simulation {
             &mut self.projectiles,
             &mut self.waves,
             &mut self.expiry_listeners,
-            &mut self.resolved_terrain,
-            &self.shared_cell_dummy,
-            &mut self.overlay_grid,
-            &mut self.smudge_grid,
+            &mut self.map.resolved_terrain,
+            &self.map.shared_cell_dummy,
+            &mut self.map.overlay_grid,
+            &mut self.map.smudge_grid,
             &mut self.dirty_cells,
             &self.power_states,
             &mut self.alpha_shapes,
@@ -538,7 +538,7 @@ impl Simulation {
         anim_absolute_coord(
             &self.substrate.entities,
             &self.substrate.anims,
-            self.resolved_terrain.as_ref(),
+            self.map.resolved_terrain.as_ref(),
             id,
         )
     }
@@ -661,7 +661,7 @@ impl Simulation {
         anim_absolute_coords(
             &self.substrate.entities,
             &self.substrate.anims,
-            self.resolved_terrain.as_ref(),
+            self.map.resolved_terrain.as_ref(),
         )
     }
 }
@@ -765,10 +765,10 @@ impl Simulation {
             &mut self.projectiles,
             &mut self.waves,
             &mut self.expiry_listeners,
-            &mut self.resolved_terrain,
-            &self.shared_cell_dummy,
-            &mut self.overlay_grid,
-            &mut self.smudge_grid,
+            &mut self.map.resolved_terrain,
+            &self.map.shared_cell_dummy,
+            &mut self.map.overlay_grid,
+            &mut self.map.smudge_grid,
             &mut self.dirty_cells,
             &self.power_states,
             &mut self.alpha_shapes,
@@ -1019,6 +1019,22 @@ impl crate::sim::world::ObjectSubstrate {
         anim.owner_house = Some(house);
         true
     }
+    /// `Phobos AnimExt::SetInvoker` (`Ext/Anim/Body.cpp:28-45`): store the
+    /// invoker Techno and its House together.
+    pub(crate) fn set_anim_invoker(
+        &mut self,
+        id: AnimId,
+        invoker: Option<u64>,
+        house: Option<InternedId>,
+    ) -> bool {
+        let Some(anim) = self.anims.get_mut(id) else {
+            return false;
+        };
+        anim.invoker = invoker;
+        anim.invoker_house = house;
+        true
+    }
+
     /// `0x00424C90`: store `+0x17C`, the bullet whose expiry ends the anim.
     pub(crate) fn set_anim_attached_bullet(&mut self, id: AnimId, bullet: Option<u64>) -> bool {
         self.anims.set_attached_bullet(id, bullet)

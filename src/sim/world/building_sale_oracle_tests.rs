@@ -208,7 +208,7 @@ fn crew_scene(input: &Value) -> (SlaveScene, Vec<u64>) {
         &sim.interner,
         &mut sim.sound_events,
         &sim.houses,
-        sim.resolved_terrain.as_ref(),
+        sim.map.resolved_terrain.as_ref(),
         sim.session.binary_frame(),
         rules,
         refinery,
@@ -217,7 +217,7 @@ fn crew_scene(input: &Value) -> (SlaveScene, Vec<u64>) {
     let building = sim.substrate.entities.get_mut(refinery).unwrap();
     assert!(building.building_down(), "the sale commenced");
     building.mission.set_handler_state(1);
-    *sim.scenario_rng = SimRng::new(seed);
+    sim.scenario_rng = SimRng::new(seed);
     sim.sound_events.clear_for_test();
     (s, passengers)
 }
@@ -261,6 +261,7 @@ fn compare_infantry(s: &SlaveScene, id: u64, expected: &Value, context: &str) {
 
 /// Sell's stage 1 (`0x0044A2EE..0x0044A8DE`) on each row's building.
 #[test]
+#[ignore = "slow; CI runs it"]
 fn sale_stage_one_matches_the_original_survivors_and_sounds() {
     // Stock oracle; Ares replaces Building and Techno GetCrew (44EB10, 707D20).
     if crate::rules::ares_switch::ares_way() {
@@ -509,7 +510,7 @@ fn sales_through_the_frame_visit_on_the_original_frames() {
                     &mut crate::sim::world::FrameEffects::default()
                 ));
             }
-            let grid = path_grid_snapshot(&s.sim.path_grid);
+            let grid = path_grid_snapshot(&s.sim.map.path_grid);
             let commands = if index == 0 {
                 std::slice::from_ref(&sale_order)
             } else {
@@ -638,15 +639,7 @@ fn the_computers_low_credit_sale_matches_the_original_admission() {
             .seldom
             .ai_sell_repair
             .set_ai_sellable_for_test(input["ai_sellable"] == true);
-        if input["mission"] == "construction" || input["queued"] == "construction" {
-            building.install_building_up(
-                crate::sim::components::BuildingUp::completing_in_ticks(
-                    2,
-                    sim.session.binary_frame() as i32,
-                ),
-                sim.session.binary_frame() as i32,
-            );
-        }
+        let install_up = input["mission"] == "construction" || input["queued"] == "construction";
         building.mission.apply_test_fixture(MissionTestFixture {
             current: mission(&input["mission"]),
             suspended: MissionId::NONE,
@@ -659,6 +652,14 @@ fn the_computers_low_credit_sale_matches_the_original_admission() {
         });
         let selling_before = building.mission.effective().known() == Some(MissionType::Selling);
         sim.substrate.entities.insert(building);
+        if install_up {
+            let now = sim.session.binary_frame() as i32;
+            sim.substrate.entities.install_building_up_for_test(
+                1,
+                crate::sim::components::BuildingUp::completing_in_ticks(2, now),
+                now,
+            );
+        }
         sim.add_entity_occupancy(1);
         if input["tag"] == true {
             // The native row supplies nonnull Object+34. Construct its
@@ -695,7 +696,7 @@ fn the_computers_low_credit_sale_matches_the_original_admission() {
                 "{name}: actual attachment"
             );
         }
-        *sim.scenario_rng = SimRng::new(input["seed"].as_u64().unwrap_or(1));
+        sim.scenario_rng = SimRng::new(input["seed"].as_u64().unwrap_or(1));
         let cursors = |sim: &crate::sim::world::Simulation| {
             let view = sim.scenario_rng.logical_view();
             json!([view.index_a, view.index_b])
@@ -705,8 +706,7 @@ fn the_computers_low_credit_sale_matches_the_original_admission() {
             row["random_indices"]["before"],
             "{name}: seeded"
         );
-        production::update_repair_and_power(
-            &mut sim,
+        sim.update_repair_and_power(
             &rules,
             1,
             None,

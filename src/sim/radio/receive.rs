@@ -33,7 +33,9 @@ use crate::sim::ares_tunnel::ares_tunnel_has_room;
 use crate::sim::ares_tunnel::ares_tunnel_type;
 use crate::sim::building_art::clear_building_anim_slot;
 use crate::sim::building_art::set_building_anim_slot;
+use crate::sim::cell_rect::PlayfieldBounds;
 use crate::sim::components::NavTargetRef;
+use crate::sim::dirty_cells::DirtyCells;
 use crate::sim::entity_store::EntityStore;
 use crate::sim::house_diplomacy::HouseAlliances;
 use crate::sim::houses::Houses;
@@ -48,12 +50,17 @@ use crate::sim::movement::assign_null_destination;
 use crate::sim::movement::navcom::navigation_target_coordinate;
 use crate::sim::occupancy::OccupancyGrid;
 use crate::sim::overlay_grid::OverlayGrid;
+use crate::sim::pathfinding::PathGrid;
+use crate::sim::power_system::PowerStates;
 use crate::sim::radio::{
     RadioMessage, RadioPayload, RadioResponse, transmit, transmit_object_message,
     transmit_object_message_to_contact,
 };
 use crate::sim::scenario_session::ScenarioSession;
 use crate::sim::terrain_object::TerrainObjectStore;
+use crate::sim::trigger_runtime::TriggerRuntime;
+use crate::sim::vision::FogState;
+use crate::sim::vision::RevealViewers;
 use crate::sim::voxel_anim::VoxelAnimStore;
 use crate::sim::world::CallFollowUps;
 #[cfg(any(test, feature = "test-support"))]
@@ -110,7 +117,7 @@ pub(crate) fn receive_radio(
             &sim.houses,
             &sim.ares_tunnels,
             &sim.terrain_objects,
-            sim.resolved_terrain.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
             sim.session.binary_frame(),
             &mut sim.lifecycle_test_events,
             target_sid,
@@ -272,7 +279,7 @@ fn building_receive(
     rules: &RuleSet,
     effects: &mut FrameEffects<'_>,
 ) -> RadioResponse {
-    match msg {
+    let response = match msg {
         // Original43CC4C..43CCE0: C queues Guard unless Selling. A yard
         // replaces PreProduction7/Idle18 with the live health's Production8.
         RadioMessage::DockArrived => {
@@ -303,7 +310,7 @@ fn building_receive(
                         &mut sim.projectiles,
                         &mut sim.waves,
                         &mut sim.expiry_listeners,
-                        sim.smudge_grid.as_ref(),
+                        sim.map.smudge_grid.as_ref(),
                         &mut sim.alpha_shapes,
                         building,
                         7,
@@ -316,7 +323,7 @@ fn building_receive(
                         &mut sim.projectiles,
                         &mut sim.waves,
                         &mut sim.expiry_listeners,
-                        sim.smudge_grid.as_ref(),
+                        sim.map.smudge_grid.as_ref(),
                         &mut sim.alpha_shapes,
                         building,
                         18,
@@ -338,10 +345,10 @@ fn building_receive(
                         &mut sim.projectiles,
                         &mut sim.waves,
                         &mut sim.expiry_listeners,
-                        &mut sim.resolved_terrain,
-                        &sim.shared_cell_dummy,
-                        &mut sim.overlay_grid,
-                        &mut sim.smudge_grid,
+                        &mut sim.map.resolved_terrain,
+                        &sim.map.shared_cell_dummy,
+                        &mut sim.map.overlay_grid,
+                        &mut sim.map.smudge_grid,
                         &mut sim.dirty_cells,
                         &sim.power_states,
                         &mut sim.alpha_shapes,
@@ -354,13 +361,89 @@ fn building_receive(
                     );
                 }
             }
-            let _ = techno_receive(sim, building, sender, msg, payload, rules, effects);
+            let _ = techno_receive(
+                sim.playfield_bounds(),
+                sim.playfield_size_height(),
+                sim.object_placement_scope_depth(),
+                &mut sim.substrate,
+                &sim.interner,
+                &sim.terrain_objects,
+                &sim.session,
+                &mut sim.fog,
+                &sim.house_alliances,
+                &mut sim.lifecycle_test_events,
+                &mut sim.houses,
+                &sim.reveal_viewers,
+                &sim.map.path_grid,
+                &sim.map.resolved_terrain,
+                &mut sim.dirty_cells,
+                &mut sim.power_states,
+                &sim.ares_tunnels,
+                &sim.trigger_runtime,
+                building,
+                sender,
+                msg,
+                payload,
+                rules,
+                effects,
+            );
             RadioResponse::Roger
         }
         RadioMessage::CanDock => building_docking(sim, building, sender, rules, effects),
-        RadioMessage::DockNow => building_dock_now(sim, building, sender, payload, rules, effects),
-        _ => techno_receive(sim, building, sender, msg, payload, rules, effects),
-    }
+        RadioMessage::DockNow => building_dock_now(
+            sim.playfield_bounds(),
+            sim.playfield_size_height(),
+            sim.object_placement_scope_depth(),
+            &mut sim.substrate,
+            &sim.interner,
+            &sim.terrain_objects,
+            &sim.session,
+            &mut sim.fog,
+            &sim.house_alliances,
+            &mut sim.lifecycle_test_events,
+            &mut sim.houses,
+            &sim.reveal_viewers,
+            &sim.map.path_grid,
+            &sim.map.resolved_terrain,
+            &mut sim.dirty_cells,
+            &mut sim.power_states,
+            &sim.ares_tunnels,
+            &sim.trigger_runtime,
+            building,
+            sender,
+            payload,
+            rules,
+            effects,
+        ),
+        _ => techno_receive(
+            sim.playfield_bounds(),
+            sim.playfield_size_height(),
+            sim.object_placement_scope_depth(),
+            &mut sim.substrate,
+            &sim.interner,
+            &sim.terrain_objects,
+            &sim.session,
+            &mut sim.fog,
+            &sim.house_alliances,
+            &mut sim.lifecycle_test_events,
+            &mut sim.houses,
+            &sim.reveal_viewers,
+            &sim.map.path_grid,
+            &sim.map.resolved_terrain,
+            &mut sim.dirty_cells,
+            &mut sim.power_states,
+            &sim.ares_tunnels,
+            &sim.trigger_runtime,
+            building,
+            sender,
+            msg,
+            payload,
+            rules,
+            effects,
+        ),
+    };
+    sim.apply_call_follow_ups(rules, effects);
+    response
 }
 
 /// The arms of `BuildingClass::Receive_Radio @ 0x0043C2D0` an object message
@@ -385,12 +468,11 @@ fn building_object_arms(
         // Original43CD01: Begin_Mode(IDLE) precedes the common teardown.
         // Human PLACE reaches this while the child's body is Construction0.
         RadioMessage::Break => {
-            if let Some(entity) = substrate.entities.get_mut(building) {
-                entity.begin_building_body(
-                    crate::sim::building_construction::BuildingBodyMode::Idle,
-                    binary_frame as i32,
-                );
-            }
+            substrate.entities.begin_building_body(
+                building,
+                crate::sim::building_construction::BuildingBodyMode::Idle,
+                binary_frame as i32,
+            );
             let _ = techno_object_arms(
                 substrate,
                 interner,
@@ -1060,7 +1142,7 @@ fn building_docking(
                         &sim.substrate.entities,
                         building_id,
                         Some(from),
-                        sim.resolved_terrain.as_ref(),
+                        sim.map.resolved_terrain.as_ref(),
                         rules,
                         &sim.interner,
                     )
@@ -1085,11 +1167,11 @@ fn building_docking(
             .is_some_and(|(building, unit)| {
                 let a = crate::sim::movement::ground_pose::object_get_coords(
                     building,
-                    sim.resolved_terrain.as_ref(),
+                    sim.map.resolved_terrain.as_ref(),
                 );
                 let b = crate::sim::movement::ground_pose::object_get_coords(
                     unit,
-                    sim.resolved_terrain.as_ref(),
+                    sim.map.resolved_terrain.as_ref(),
                 );
                 crate::util::native_x87::distance_3d_leptons([a.x, a.y, a.z], [b.x, b.y, b.z]) > 128
             });
@@ -1180,7 +1262,24 @@ fn building_docking(
 /// its Repair mission; a `DockUnload=` dock queues Unload on the sender (no
 /// contact, tether or position test).
 fn building_dock_now(
-    sim: &mut Simulation,
+    playfield_bounds: Option<PlayfieldBounds>,
+    playfield_size_height: Option<i32>,
+    object_placement_scope_depth: u32,
+    substrate: &mut ObjectSubstrate,
+    interner: &StringInterner,
+    terrain_objects: &TerrainObjectStore,
+    session: &ScenarioSession,
+    fog: &mut FogState,
+    alliances: &HouseAlliances,
+    lifecycle_test_events: &mut LifecycleTestEvents,
+    houses: &mut Houses,
+    reveal_viewers: &RevealViewers,
+    path_grid_slot: &Option<std::sync::Arc<PathGrid>>,
+    resolved_terrain: &Option<ResolvedTerrainGrid>,
+    dirty_cells: &mut DirtyCells,
+    power_states: &mut PowerStates,
+    ares_tunnels: &AresTunnels,
+    triggers: &TriggerRuntime,
     building_id: u64,
     sender: Option<u64>,
     payload: RadioPayload,
@@ -1190,20 +1289,20 @@ fn building_dock_now(
     let Some(from) = sender else {
         return RadioResponse::None;
     };
-    let Some(building) = sim.substrate.entities.get(building_id) else {
+    let Some(building) = substrate.entities.get(building_id) else {
         return RadioResponse::None;
     };
     // 0x0043C6F6: Get_Mission == Selling.
     if building.mission.effective() == MissionId::from_known(MissionType::Selling) {
         return RadioResponse::Negatory;
     }
-    let Some(object) = sim.object_type(building.type_ref(), rules) else {
+    let Some(object) = interner.object_type(building.type_ref(), rules) else {
         return RadioResponse::None;
     };
     // 0x0043C710..0x0043C72C: UnitAbsorb/InfantryAbsorb answer ROGER, and
     // with Ares 3.0 a `Tunnel=` building too (100176B0, hook 0x43C716).
     let tunnel = rules.ares_form()
-        && ares_tunnel_type(&sim.substrate.entities, &sim.interner, building_id, rules).is_some();
+        && ares_tunnel_type(&substrate.entities, interner, building_id, rules).is_some();
     if object.absorbs_passengers() || tunnel {
         return RadioResponse::Roger;
     }
@@ -1215,17 +1314,17 @@ fn building_dock_now(
     if object.unit_repair || object.unit_reload || object.hospital || object.armory() {
         // Building43C7B5..C7DC: service request and the occupant's Sleep
         // queue. The Building mission owns the admitted pad contact.
-        if let Some(building) = sim.substrate.entities.get_mut(building_id) {
+        if let Some(building) = substrate.entities.get_mut(building_id) {
             building.mission_leaf.set_building_ready_latch(1);
         }
-        let now = sim.session.binary_frame();
+        let now = session.binary_frame();
         let _ = mission_queue_exact(
-            &sim.substrate.occupancy,
-            &mut sim.substrate.entities,
-            &sim.interner,
-            &sim.houses,
-            sim.resolved_terrain.as_ref(),
-            sim.session.binary_frame(),
+            &substrate.occupancy,
+            &mut substrate.entities,
+            interner,
+            &*houses,
+            resolved_terrain.as_ref(),
+            session.binary_frame(),
             building_id,
             MissionId::from_known(MissionType::Repair),
             0,
@@ -1233,12 +1332,12 @@ fn building_dock_now(
             &LiveReadyInputProvider { rules },
         );
         let _ = mission_queue_exact(
-            &sim.substrate.occupancy,
-            &mut sim.substrate.entities,
-            &sim.interner,
-            &sim.houses,
-            sim.resolved_terrain.as_ref(),
-            sim.session.binary_frame(),
+            &substrate.occupancy,
+            &mut substrate.entities,
+            interner,
+            &*houses,
+            resolved_terrain.as_ref(),
+            session.binary_frame(),
             from,
             MissionId::from_known(MissionType::Sleep),
             0,
@@ -1250,31 +1349,60 @@ fn building_dock_now(
     // 0x0043C75A..0x0043C785, a `Bunker=` building: ready to commence, then
     // Queue_Mission(Repair, 0), whose visits run UpdateBunker using contact 0.
     if object.bunker {
-        if let Some(building) = sim.substrate.entities.get_mut(building_id) {
+        if let Some(building) = substrate.entities.get_mut(building_id) {
             building.mission_leaf.set_building_ready_latch(1);
         }
-        let _ = sim.mission_queue_exact(
+        let _ = mission_queue_exact(
+            &substrate.occupancy,
+            &mut substrate.entities,
+            interner,
+            &*houses,
+            resolved_terrain.as_ref(),
+            session.binary_frame(),
             building_id,
             MissionId::from_known(MissionType::Repair),
             0,
-            sim.session.binary_frame(),
+            session.binary_frame(),
             &LiveReadyInputProvider { rules },
         );
         return RadioResponse::Roger;
     }
     // 0x0043C788..0x0043C7B2: Queue_Mission(Unload, 0) on the sender.
     if object.dock_unload {
-        let _ = sim.mission_queue_exact(
+        let _ = mission_queue_exact(
+            &substrate.occupancy,
+            &mut substrate.entities,
+            interner,
+            &*houses,
+            resolved_terrain.as_ref(),
+            session.binary_frame(),
             from,
             MissionId::from_known(MissionType::Unload),
             0,
-            sim.session.binary_frame(),
+            session.binary_frame(),
             &LiveReadyInputProvider { rules },
         );
         return RadioResponse::Roger;
     }
     techno_receive(
-        sim,
+        playfield_bounds,
+        playfield_size_height,
+        object_placement_scope_depth,
+        substrate,
+        interner,
+        terrain_objects,
+        session,
+        fog,
+        alliances,
+        lifecycle_test_events,
+        houses,
+        reveal_viewers,
+        path_grid_slot,
+        resolved_terrain,
+        dirty_cells,
+        power_states,
+        ares_tunnels,
+        triggers,
         building_id,
         sender,
         RadioMessage::DockNow,
@@ -1300,9 +1428,31 @@ fn unit_receive(
         RadioMessage::PrepareToDock => {
             unit_prepare_to_dock(sim, unit, sender, payload, rules, effects)
         }
-        // 0x00737A98: a harvester mid-unload leaves it, then the Foot arm.
+        // 0x00737A98..0x00737AF6: a harvester mid-unload leaves it (its latch drop
+        // `run_away_unlatch`, the Scatter, then `run_away_queue_harvest`), then the Foot arm.
         RadioMessage::RunAway => {
-            unit_run_away(sim, unit, rules, effects);
+            if run_away_unlatch(&mut sim.substrate, &sim.interner, unit, rules) {
+                if let Err(cause) = sim.scatter(
+                    unit,
+                    None,
+                    ScatterFlags::new(true, false),
+                    rules,
+                    Some(rules.overlay_registry()),
+                    effects,
+                ) {
+                    log::debug!("RUN_AWAY unit {unit} did not scatter: {cause}");
+                }
+                run_away_queue_harvest(
+                    &sim.substrate.occupancy,
+                    &mut sim.substrate.entities,
+                    &sim.interner,
+                    &sim.houses,
+                    sim.map.resolved_terrain.as_ref(),
+                    &sim.session,
+                    unit,
+                    rules,
+                );
+            }
             foot_receive(sim, unit, sender, msg, payload, rules, effects)
         }
         RadioMessage::CanDock => match sender {
@@ -1452,7 +1602,7 @@ fn unit_hold_still(
                 &sim.houses,
                 &sim.ares_tunnels,
                 &sim.terrain_objects,
-                sim.resolved_terrain.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
                 sim.session.binary_frame(),
                 &mut sim.lifecycle_test_events,
                 unit,
@@ -1469,7 +1619,7 @@ fn unit_hold_still(
             &sim.houses,
             &sim.ares_tunnels,
             &sim.terrain_objects,
-            sim.resolved_terrain.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
             sim.session.binary_frame(),
             &mut sim.lifecycle_test_events,
             unit,
@@ -1616,9 +1766,10 @@ fn unit_docking(
         // lookups answer None and compare equal.
         let retained_zone = |foot: &crate::sim::game_entity::GameEntity| {
             let (x, y) = foot.navigation.neighbor_state().cell();
-            sim.zone_grid
+            sim.map
+                .zone_grid
                 .as_ref()
-                .zip(sim.resolved_terrain.as_ref())
+                .zip(sim.map.resolved_terrain.as_ref())
                 .and_then(|(zones, terrain)| {
                     zones.get_zone_id_native(terrain, (x as u16, y as u16), movement_zone, false)
                 })
@@ -1633,7 +1784,7 @@ fn unit_docking(
         // Location (vt+0x1B8) is Water (2).
         let on_water = || {
             let at = crate::sim::movement::ground_pose::position_world_coord(&transport.position);
-            sim.resolved_terrain.as_ref().is_some_and(|terrain| {
+            sim.map.resolved_terrain.as_ref().is_some_and(|terrain| {
                 let cells = crate::map::resolved_terrain::NativeCellQuery::canonical(terrain);
                 let cell = cells.lookup(((at.x / 256) as i16, (at.y / 256) as i16));
                 cells.land_type(cell)
@@ -1674,11 +1825,15 @@ fn unit_docking(
         rules,
         effects,
     );
-    let Some(transport) = sim.substrate.entities.get(unit) else {
+    let Some((transport_slot, transport)) = sim.substrate.entities.get_in_hot_slot(unit) else {
         return RadioResponse::Roger;
     };
     if crate::sim::movement::motion_query::is_moving(transport) == Some(true)
-        || transport.turret_rotation_latch.is_set()
+        || sim
+            .substrate
+            .entities
+            .turret_rotation_latch_at(transport_slot)
+            .is_set()
         || transport.seldom.tether.partner().is_some()
     {
         return RadioResponse::Roger;
@@ -1886,12 +2041,17 @@ fn unit_prepare_to_dock(
     );
     let frame = sim.session.binary_frame();
     let facing = dock_unload_facing(&sim.substrate.entities, &sim.interner, unit, rules);
+    let turret_latched = sim
+        .substrate
+        .entities
+        .turret_rotation_latch(unit)
+        .is_some_and(|latch| latch.is_set());
     let Some(entity) = sim.substrate.entities.get_mut(unit) else {
         return RadioResponse::Roger;
     };
     // Ares 3.0 10014970 (hook 0x007376D9) compares and turns to the dock's
     // DockUnloadFacing ([`dock_unload_facing`]).
-    if !entity.turret_rotation_latch.is_set() && entity.body_facing_current(frame) != facing {
+    if !turret_latched && entity.body_facing_current(frame) != facing {
         crate::sim::movement::drive_do_turn(entity, facing, frame);
         return RadioResponse::Roger;
     }
@@ -1924,39 +2084,51 @@ fn unit_prepare_to_dock(
     RadioResponse::Roger
 }
 
-/// RUN_AWAY, `UnitClass::Receive_Radio` case 0x17 (`0x00737A98..0x00737AF6`):
-/// a `Harvester=`/`Weeder=` unit with its unload latch up drops it, scatters
-/// (forced, not no-kidding — the Unit Scatter refuses while Unload is still
-/// current), queues Harvest and commences it when ready.
-fn unit_run_away(sim: &mut Simulation, unit: u64, rules: &RuleSet, effects: &mut FrameEffects<'_>) {
-    let latched_harvester = sim.substrate.entities.get(unit).is_some_and(|entity| {
+/// RUN_AWAY's latch drop, `UnitClass::Receive_Radio` case 0x17
+/// (`0x00737A98..0x00737AF6`): a `Harvester=`/`Weeder=` unit with its unload
+/// latch up drops it. Answers whether it did; [`unit_receive`] then makes the
+/// unit's Scatter (forced, not no-kidding — the Unit Scatter refuses while
+/// Unload is still current) and runs [`run_away_queue_harvest`].
+#[must_use = "a dropped latch owes the unit's Scatter, then run_away_queue_harvest"]
+fn run_away_unlatch(
+    substrate: &mut ObjectSubstrate,
+    interner: &StringInterner,
+    unit: u64,
+    rules: &RuleSet,
+) -> bool {
+    let latched_harvester = substrate.entities.get(unit).is_some_and(|entity| {
         entity.miner().is_some_and(|miner| miner.unload_active())
-            && sim
+            && interner
                 .object_type(entity.type_ref(), rules)
                 .is_some_and(|object| object.harvester || object.weeder)
     });
-    if !latched_harvester {
-        return;
+    if latched_harvester {
+        crate::sim::miner::clear_unload_latch(substrate, unit);
     }
-    crate::sim::miner::clear_unload_latch(&mut sim.substrate, unit);
-    if let Err(cause) = sim.scatter(
-        unit,
-        None,
-        ScatterFlags::new(true, false),
-        rules,
-        Some(rules.overlay_registry()),
-        effects,
-    ) {
-        log::debug!("RUN_AWAY unit {unit} did not scatter: {cause}");
-    }
-    let now = sim.session.binary_frame();
+    latched_harvester
+}
+
+/// RUN_AWAY's end, `UnitClass::Receive_Radio` case 0x17
+/// (`0x00737A98..0x00737AF6`), after the Scatter [`unit_receive`] makes for
+/// [`run_away_unlatch`]: the unit queues Harvest and commences it when ready.
+fn run_away_queue_harvest(
+    occupancy: &OccupancyGrid,
+    entities: &mut EntityStore,
+    interner: &StringInterner,
+    houses: &Houses,
+    resolved_terrain: Option<&ResolvedTerrainGrid>,
+    session: &ScenarioSession,
+    unit: u64,
+    rules: &RuleSet,
+) {
+    let now = session.binary_frame();
     let _ = mission_queue_exact(
-        &sim.substrate.occupancy,
-        &mut sim.substrate.entities,
-        &sim.interner,
-        &sim.houses,
-        sim.resolved_terrain.as_ref(),
-        sim.session.binary_frame(),
+        occupancy,
+        &mut *entities,
+        interner,
+        houses,
+        resolved_terrain,
+        session.binary_frame(),
         unit,
         MissionId::from_known(MissionType::Harvest),
         0,
@@ -1964,12 +2136,12 @@ fn unit_run_away(sim: &mut Simulation, unit: u64, rules: &RuleSet, effects: &mut
         &LiveReadyInputProvider { rules },
     );
     mission_host_promote(
-        &sim.substrate.occupancy,
-        &mut sim.substrate.entities,
-        &sim.interner,
-        &sim.houses,
-        sim.resolved_terrain.as_ref(),
-        sim.session.binary_frame(),
+        occupancy,
+        entities,
+        interner,
+        houses,
+        resolved_terrain,
+        session.binary_frame(),
         unit,
         now,
         rules,
@@ -2051,10 +2223,10 @@ fn aircraft_receive(
                 &sim.interner,
                 &sim.terrain_objects,
                 &sim.houses,
-                sim.zone_grid.as_ref(),
-                sim.path_grid.as_deref(),
-                sim.resolved_terrain.as_ref(),
-                sim.overlay_grid.as_ref(),
+                sim.map.zone_grid.as_ref(),
+                sim.map.path_grid.as_deref(),
+                sim.map.resolved_terrain.as_ref(),
+                sim.map.overlay_grid.as_ref(),
                 sim.session.binary_frame(),
                 aircraft,
                 rules,
@@ -2067,7 +2239,7 @@ fn aircraft_receive(
                 &sim.houses,
                 &sim.ares_tunnels,
                 &sim.terrain_objects,
-                sim.resolved_terrain.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
                 sim.session.binary_frame(),
                 &mut sim.lifecycle_test_events,
                 aircraft,
@@ -2436,7 +2608,7 @@ fn aircraft_move_here(
                 &sim.houses,
                 &sim.ares_tunnels,
                 &sim.terrain_objects,
-                sim.resolved_terrain.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
                 sim.session.binary_frame(),
                 &mut sim.lifecycle_test_events,
                 aircraft,
@@ -2458,7 +2630,7 @@ fn aircraft_move_here(
         &mut sim.substrate.entities,
         &sim.interner,
         &sim.houses,
-        sim.resolved_terrain.as_ref(),
+        sim.map.resolved_terrain.as_ref(),
         sim.session.binary_frame(),
         aircraft,
         MissionId::from_known(mission),
@@ -2516,7 +2688,7 @@ fn foot_receive(
     rules: &RuleSet,
     effects: &mut FrameEffects<'_>,
 ) -> RadioResponse {
-    match msg {
+    let response = match msg {
         RadioMessage::MoveToCell => {
             let response = foot_move_here(
                 &sim.substrate.occupancy,
@@ -2528,8 +2700,8 @@ fn foot_receive(
                 &sim.session,
                 &sim.house_alliances,
                 &sim.houses,
-                sim.resolved_terrain.as_ref(),
-                sim.overlay_grid.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
+                sim.map.overlay_grid.as_ref(),
                 foot,
                 payload,
                 rules,
@@ -2539,7 +2711,32 @@ fn foot_receive(
         }
         RadioMessage::RunAway => {
             foot_run_away(sim, foot, rules, effects);
-            techno_receive(sim, foot, sender, msg, payload, rules, effects)
+            techno_receive(
+                sim.playfield_bounds(),
+                sim.playfield_size_height(),
+                sim.object_placement_scope_depth(),
+                &mut sim.substrate,
+                &sim.interner,
+                &sim.terrain_objects,
+                &sim.session,
+                &mut sim.fog,
+                &sim.house_alliances,
+                &mut sim.lifecycle_test_events,
+                &mut sim.houses,
+                &sim.reveal_viewers,
+                &sim.map.path_grid,
+                &sim.map.resolved_terrain,
+                &mut sim.dirty_cells,
+                &mut sim.power_states,
+                &sim.ares_tunnels,
+                &sim.trigger_runtime,
+                foot,
+                sender,
+                msg,
+                payload,
+                rules,
+                effects,
+            )
         }
         // Foot4D900E..4D9028: a live NavCom blocks the repair request before
         // the shared Techno cost/heal/payment receiver is reached.
@@ -2552,11 +2749,63 @@ fn foot_receive(
             {
                 RadioResponse::Negatory
             } else {
-                techno_receive(sim, foot, sender, msg, payload, rules, effects)
+                techno_receive(
+                    sim.playfield_bounds(),
+                    sim.playfield_size_height(),
+                    sim.object_placement_scope_depth(),
+                    &mut sim.substrate,
+                    &sim.interner,
+                    &sim.terrain_objects,
+                    &sim.session,
+                    &mut sim.fog,
+                    &sim.house_alliances,
+                    &mut sim.lifecycle_test_events,
+                    &mut sim.houses,
+                    &sim.reveal_viewers,
+                    &sim.map.path_grid,
+                    &sim.map.resolved_terrain,
+                    &mut sim.dirty_cells,
+                    &mut sim.power_states,
+                    &sim.ares_tunnels,
+                    &sim.trigger_runtime,
+                    foot,
+                    sender,
+                    msg,
+                    payload,
+                    rules,
+                    effects,
+                )
             }
         }
-        _ => techno_receive(sim, foot, sender, msg, payload, rules, effects),
-    }
+        _ => techno_receive(
+            sim.playfield_bounds(),
+            sim.playfield_size_height(),
+            sim.object_placement_scope_depth(),
+            &mut sim.substrate,
+            &sim.interner,
+            &sim.terrain_objects,
+            &sim.session,
+            &mut sim.fog,
+            &sim.house_alliances,
+            &mut sim.lifecycle_test_events,
+            &mut sim.houses,
+            &sim.reveal_viewers,
+            &sim.map.path_grid,
+            &sim.map.resolved_terrain,
+            &mut sim.dirty_cells,
+            &mut sim.power_states,
+            &sim.ares_tunnels,
+            &sim.trigger_runtime,
+            foot,
+            sender,
+            msg,
+            payload,
+            rules,
+            effects,
+        ),
+    };
+    sim.apply_call_follow_ups(rules, effects);
+    response
 }
 
 /// The arms of `FootClass::Receive_Radio @ 0x004D8FB0` an object message
@@ -2737,11 +2986,11 @@ fn foot_run_away(sim: &mut Simulation, foot: u64, rules: &RuleSet, effects: &mut
             &mut sim.sound_events,
             &sim.team_script_vm,
             &sim.houses,
-            sim.zone_grid.as_ref(),
-            &sim.path_grid,
-            &sim.resolved_terrain,
-            &sim.shared_cell_dummy,
-            sim.overlay_grid.as_ref(),
+            sim.map.zone_grid.as_ref(),
+            &sim.map.path_grid,
+            &sim.map.resolved_terrain,
+            &sim.map.shared_cell_dummy,
+            sim.map.overlay_grid.as_ref(),
             &sim.ares_firestorm,
             &sim.ares_tunnels,
             &sim.trigger_runtime,
@@ -2763,7 +3012,7 @@ fn foot_run_away(sim: &mut Simulation, foot: u64, rules: &RuleSet, effects: &mut
             &mut sim.substrate.entities,
             &sim.interner,
             &sim.houses,
-            sim.resolved_terrain.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
             sim.session.binary_frame(),
             foot,
             MissionId::from_known(MissionType::Guard),
@@ -2776,7 +3025,7 @@ fn foot_run_away(sim: &mut Simulation, foot: u64, rules: &RuleSet, effects: &mut
             &mut sim.substrate.entities,
             &sim.interner,
             &sim.houses,
-            sim.resolved_terrain.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
             sim.session.binary_frame(),
             foot,
             now,
@@ -2790,7 +3039,7 @@ fn foot_run_away(sim: &mut Simulation, foot: u64, rules: &RuleSet, effects: &mut
             &mut sim.substrate.entities,
             &sim.interner,
             &sim.houses,
-            sim.resolved_terrain.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
             sim.session.binary_frame(),
             foot,
             MissionId::from_known(MissionType::Guard),
@@ -2800,16 +3049,26 @@ fn foot_run_away(sim: &mut Simulation, foot: u64, rules: &RuleSet, effects: &mut
         );
     }
     // 0x004D90A5..0x004D90C6.
-    if sim.substrate.entities.get(foot).is_some_and(|entity| {
-        !entity.turret_rotation_latch.is_set() && entity.navigation.nav_com().is_none()
-    }) && let Err(cause) = sim.scatter(
-        foot,
-        None,
-        ScatterFlags::new(true, true),
-        rules,
-        Some(rules.overlay_registry()),
-        effects,
-    ) {
+    if sim
+        .substrate
+        .entities
+        .get_in_hot_slot(foot)
+        .is_some_and(|(slot, entity)| {
+            !sim.substrate
+                .entities
+                .turret_rotation_latch_at(slot)
+                .is_set()
+                && entity.navigation.nav_com().is_none()
+        })
+        && let Err(cause) = sim.scatter(
+            foot,
+            None,
+            ScatterFlags::new(true, true),
+            rules,
+            Some(rules.overlay_registry()),
+            effects,
+        )
+    {
         log::debug!("RUN_AWAY foot {foot} did not scatter: {cause}");
     }
 }
@@ -2834,7 +3093,24 @@ fn foot_need_to_move(entities: &EntityStore, foot: u64) -> RadioResponse {
 /// for the repair and can release a parasite ([`techno_repair_tick`]); every
 /// other arm is an object arm ([`techno_object_arms`]).
 fn techno_receive(
-    sim: &mut Simulation,
+    playfield_bounds: Option<PlayfieldBounds>,
+    playfield_size_height: Option<i32>,
+    object_placement_scope_depth: u32,
+    substrate: &mut ObjectSubstrate,
+    interner: &StringInterner,
+    terrain_objects: &TerrainObjectStore,
+    session: &ScenarioSession,
+    fog: &mut FogState,
+    alliances: &HouseAlliances,
+    lifecycle_test_events: &mut LifecycleTestEvents,
+    houses: &mut Houses,
+    reveal_viewers: &RevealViewers,
+    path_grid_slot: &Option<std::sync::Arc<PathGrid>>,
+    resolved_terrain: &Option<ResolvedTerrainGrid>,
+    dirty_cells: &mut DirtyCells,
+    power_states: &mut PowerStates,
+    ares_tunnels: &AresTunnels,
+    triggers: &TriggerRuntime,
     techno: u64,
     sender: Option<u64>,
     msg: RadioMessage,
@@ -2843,17 +3119,36 @@ fn techno_receive(
     effects: &mut FrameEffects<'_>,
 ) -> RadioResponse {
     match msg {
-        RadioMessage::RepairTick => techno_repair_tick(sim, techno, rules, effects),
+        RadioMessage::RepairTick => techno_repair_tick(
+            playfield_bounds,
+            playfield_size_height,
+            object_placement_scope_depth,
+            substrate,
+            interner,
+            session,
+            fog,
+            alliances,
+            houses,
+            reveal_viewers,
+            path_grid_slot,
+            resolved_terrain,
+            dirty_cells,
+            power_states,
+            triggers,
+            techno,
+            rules,
+            effects,
+        ),
         _ => techno_object_arms(
-            &mut sim.substrate,
-            &sim.interner,
-            &sim.house_alliances,
-            &sim.houses,
-            &sim.ares_tunnels,
-            &sim.terrain_objects,
-            sim.resolved_terrain.as_ref(),
-            sim.session.binary_frame(),
-            &mut sim.lifecycle_test_events,
+            &mut *substrate,
+            interner,
+            alliances,
+            &*houses,
+            ares_tunnels,
+            terrain_objects,
+            resolved_terrain.as_ref(),
+            session.binary_frame(),
+            &mut *lifecycle_test_events,
             techno,
             sender,
             msg,
@@ -3097,7 +3392,21 @@ fn techno_reload(
 /// forced parasite release and damage-smoke retirement, then full-health clamp.
 /// Original execution: building_repair.depot_service.json receiver/history rows.
 fn techno_repair_tick(
-    sim: &mut Simulation,
+    playfield_bounds: Option<PlayfieldBounds>,
+    playfield_size_height: Option<i32>,
+    object_placement_scope_depth: u32,
+    substrate: &mut ObjectSubstrate,
+    interner: &StringInterner,
+    session: &ScenarioSession,
+    fog: &mut FogState,
+    alliances: &HouseAlliances,
+    houses: &mut Houses,
+    reveal_viewers: &RevealViewers,
+    path_grid_slot: &Option<std::sync::Arc<PathGrid>>,
+    resolved_terrain: &Option<ResolvedTerrainGrid>,
+    dirty_cells: &mut DirtyCells,
+    power_states: &mut PowerStates,
+    triggers: &TriggerRuntime,
     techno: u64,
     rules: &RuleSet,
     effects: &mut FrameEffects<'_>,
@@ -3106,31 +3415,31 @@ fn techno_repair_tick(
     // (`0x0062ABE1`) takes every Tiberian Sun limpet off before its health
     // test (`sim::limpet`).
     clear_limpets(
-        sim.playfield_bounds(),
-        sim.playfield_size_height(),
-        sim.object_placement_scope_depth(),
-        &sim.substrate.occupancy,
-        &mut sim.substrate.entities,
-        &mut sim.substrate.discovery_follow_ups,
-        &sim.interner,
-        &sim.session,
-        &mut sim.fog,
-        &sim.house_alliances,
-        &mut sim.houses,
-        &sim.reveal_viewers,
-        &sim.path_grid,
-        sim.resolved_terrain.as_ref(),
-        &mut sim.dirty_cells,
-        &mut sim.power_states,
-        &sim.trigger_runtime,
+        playfield_bounds,
+        playfield_size_height,
+        object_placement_scope_depth,
+        &substrate.occupancy,
+        &mut substrate.entities,
+        &mut substrate.discovery_follow_ups,
+        interner,
+        session,
+        &mut *fog,
+        alliances,
+        &mut *houses,
+        reveal_viewers,
+        path_grid_slot,
+        resolved_terrain.as_ref(),
+        &mut *dirty_cells,
+        &mut *power_states,
+        triggers,
         techno,
         rules,
         effects,
     );
-    let Some(entity) = sim.substrate.entities.get(techno) else {
+    let Some(entity) = substrate.entities.get(techno) else {
         return RadioResponse::None;
     };
-    let Some(object) = sim.object_type(entity.type_ref(), rules) else {
+    let Some(object) = interner.object_type(entity.type_ref(), rules) else {
         return RadioResponse::None;
     };
     if entity.health.is_full(object.strength) {
@@ -3150,43 +3459,49 @@ fn techno_repair_tick(
     };
     let heal = heal.max(1);
     let owner = entity.owner();
-    if crate::sim::credit_income::available_money(&sim.houses, owner) < cost {
+    if crate::sim::credit_income::available_money(&*houses, owner) < cost {
         return RadioResponse::InsufficientFunds;
     }
     if cost != 0 {
-        crate::sim::credit_income::spend_money(&mut sim.houses, owner, cost);
+        crate::sim::credit_income::spend_money(&mut *houses, owner, cost);
     }
-    let Some(entity) = sim.substrate.entities.get_mut(techno) else {
+    let Some(entity) = substrate.entities.get_mut(techno) else {
         return RadioResponse::None;
     };
     entity.health.heal(heal);
-    entity.estimated_health.add_repair(heal);
     let eater = entity.parasite.eater();
+    if let Some(est) = substrate.entities.estimated_health_mut(techno) {
+        est.add_repair(heal);
+    }
     if let Some(eater) = eater {
         crate::sim::combat::parasite::parasite_force_release(
-            &mut sim.substrate.entities,
-            &mut sim.substrate.call_follow_ups,
-            sim.session.binary_frame(),
+            &mut substrate.entities,
+            &mut substrate.call_follow_ups,
+            session.binary_frame(),
             eater,
             crate::sim::combat::parasite::FORCED_RELEASE_SUPPRESSION_FRAMES,
         );
-        sim.apply_call_follow_ups(rules, effects);
     }
+    // Sim-scale deviation (notes wait for the world caller): the parasite's
+    // ExitUnit (`0x0062A4A0`) applies after the smoke retirement and the
+    // full-health clamp below (6F4DAB..6F4E3B).
     // Radio6F4DAB..6F4DE5 uses the same two-clause health/height gate as
     // SelfHeal6FA75A. Its existing owner retires the retained smoke system.
     Simulation::retire_damage_smoke_after_self_heal(
-        &sim.interner,
-        &mut sim.substrate,
-        &sim.resolved_terrain,
+        interner,
+        &mut *substrate,
+        resolved_terrain,
         techno,
         rules,
     );
-    let Some(entity) = sim.substrate.entities.get_mut(techno) else {
+    let Some(entity) = substrate.entities.get_mut(techno) else {
         return RadioResponse::None;
     };
     if entity.health.is_full(strength) {
         entity.health.set(strength);
-        entity.estimated_health.reset(strength);
+        if let Some(est) = substrate.entities.estimated_health_mut(techno) {
+            est.reset(strength);
+        }
         RadioResponse::RepairComplete
     } else {
         RadioResponse::Roger

@@ -2,12 +2,14 @@
 //! construction, logic-membership and lifecycle consistency checks, the live
 //! object walk, and debris voxel admission.
 
+#[cfg(debug_assertions)]
 use crate::map::entities::EntityCategory;
 use crate::rules::ruleset::RuleSet;
 use crate::sim::intern::InternedId;
 use crate::sim::intern::StringInterner;
 use crate::sim::projectile::ProjectileStore;
 
+use super::FrameEffects;
 use super::LifecycleOutput;
 #[cfg(any(test, feature = "test-support"))]
 use super::LifecycleTestEvent;
@@ -16,18 +18,19 @@ use super::ObjectSubstrate;
 use super::Simulation;
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::map::resolved_terrain::SharedCellDummy;
-#[cfg(any(debug_assertions, test))]
+#[cfg(any(debug_assertions, test, feature = "test-support"))]
 use crate::sim::anim_class::AnimStore;
+use crate::sim::ares_firestorm::ares_inviso_firestorm;
 use crate::sim::combat::ares_inviso_obstacle;
 use crate::sim::combat::ares_shrapnel_flak_placement;
-#[cfg(any(debug_assertions, test))]
+#[cfg(any(debug_assertions, test, feature = "test-support"))]
 use crate::sim::entity_store::EntityStore;
 #[cfg(debug_assertions)]
 use crate::sim::movement::foot_mark::foot_mark_cell;
 use crate::sim::native_identity::next_native_runtime_id;
 #[cfg(debug_assertions)]
 use crate::sim::occupancy::OccupancyGrid;
-#[cfg(any(debug_assertions, test))]
+#[cfg(any(debug_assertions, test, feature = "test-support"))]
 use crate::sim::particles::ParticleSystemStore;
 use crate::sim::particles::spawn::spawn_particle_system;
 #[cfg(debug_assertions)]
@@ -35,14 +38,14 @@ use crate::sim::production::ProductionState;
 use crate::sim::rng::SimRng;
 use crate::sim::smudge_grid::SmudgeGrid;
 use crate::sim::terrain_object::TerrainObjectStore;
-#[cfg(any(debug_assertions, test))]
+#[cfg(any(debug_assertions, test, feature = "test-support"))]
 use crate::sim::voxel_anim::VoxelAnimStore;
 use crate::sim::wave::WaveStore;
 use crate::sim::world::AlphaShapes;
 #[cfg(debug_assertions)]
 use crate::sim::world::DeferredDeleteQueue;
 use crate::sim::world::FrameChannel;
-#[cfg(any(debug_assertions, test))]
+#[cfg(any(debug_assertions, test, feature = "test-support"))]
 use crate::sim::world::LogicVector;
 use crate::sim::world::alpha_shape::unlimbo_alpha_shape;
 use crate::sim::world::gated::LifecycleTestEvents;
@@ -58,7 +61,7 @@ use crate::sim::world::lifecycle::reveal_voxel_anim;
 #[cfg(any(test, feature = "test-support"))]
 use crate::sim::world::lifecycle::trace_lifecycle_for_test;
 use crate::sim::world::sim_state_access::effective_shared_cell_dummy;
-#[cfg(any(debug_assertions, test))]
+#[cfg(any(debug_assertions, test, feature = "test-support"))]
 use crate::sim::world::spotlight::SpotlightStore;
 
 /// How many Logic slots ahead of the turn it runs the live object walk asks
@@ -69,7 +72,10 @@ use crate::sim::world::spotlight::SpotlightStore;
 /// sleepers and effects between them, and holds 9 KB of a 128 KB first-level
 /// cache. Two builds started together took 2.7% less simulation-thread time
 /// with it than without; distances of 2, 8 and 16 measured within noise of 4.
-const WARM_AHEAD: usize = 4;
+/// The phased pass's serial loops (Phase 1's deferred visits, the deferred
+/// movers and Phase 3's serial visits) ask as many turns ahead, all of which
+/// run; the distance was not measured there.
+pub(super) const WARM_AHEAD: usize = 4;
 
 impl Simulation {
     /// CreateBullet46B050 without Fire: consumes one native constructor ID,
@@ -163,9 +169,9 @@ impl Simulation {
             &mut self.lifecycle_test_events,
             &mut self.projectiles,
             &mut self.waves,
-            self.resolved_terrain.as_ref(),
-            &self.shared_cell_dummy,
-            self.smudge_grid.as_ref(),
+            self.map.resolved_terrain.as_ref(),
+            &self.map.shared_cell_dummy,
+            self.map.smudge_grid.as_ref(),
             self.session.binary_frame(),
             stable_id,
             spawn,
@@ -239,16 +245,16 @@ impl Simulation {
             .flatten()
             .map(|owner| owner.owner());
         projectiles.set_firer_house(bullet, house);
+        // `BulletExt::InitializeState` retains the Owner's House for every
+        // bullet, not only a `FirersPalette=` one. A re-Construct with no live
+        // owner keeps the saved value (native only writes inside
+        // `if (pThis->Owner)`).
+        let retained = substrate.entities.get(source_id).map(|owner| owner.owner());
+        if retained.is_some() {
+            projectiles.set_phobos_firer_house(bullet, retained);
+        }
         #[cfg(feature = "phobos")]
         {
-            // `BulletExt::InitializeState` retains the Owner's House for
-            // every bullet, not only a `FirersPalette=` one. A re-Construct
-            // with no live owner keeps the saved value (native only writes
-            // inside `if (pThis->Owner)`).
-            let retained = substrate.entities.get(source_id).map(|owner| owner.owner());
-            if retained.is_some() {
-                projectiles.set_phobos_firer_house(bullet, retained);
-            }
             if let Some(multiplier) =
                 crate::sim::combat::world_fire::bullet_init_firepower_multiplier(
                     interner, substrate, houses, rules, source_id,
@@ -300,9 +306,9 @@ impl Simulation {
                 &mut self.lifecycle_test_events,
                 &mut self.projectiles,
                 &mut self.waves,
-                self.resolved_terrain.as_ref(),
-                &self.shared_cell_dummy,
-                self.smudge_grid.as_ref(),
+                self.map.resolved_terrain.as_ref(),
+                &self.map.shared_cell_dummy,
+                self.map.smudge_grid.as_ref(),
                 self.session.binary_frame(),
                 stable_id,
                 projectile,
@@ -315,7 +321,7 @@ impl Simulation {
                 &self.interner,
                 &self.terrain_objects,
                 &self.projectiles,
-                self.resolved_terrain.as_ref(),
+                self.map.resolved_terrain.as_ref(),
                 &mut self.alpha_shapes,
                 stable_id,
                 ObjectKind::Projectile,
@@ -347,7 +353,29 @@ impl Simulation {
                     );
                     // Ares 1001A940 (hook 0x4688BD): a firestorm wall on the
                     // way burns the child before the obstacle walk.
-                    if self.ares_inviso_firestorm(stable_id, placement, rules) {
+                    if ares_inviso_firestorm(
+                        &mut self.substrate,
+                        &mut self.interner,
+                        &mut self.terrain_objects,
+                        &self.ore_growth_config,
+                        &mut self.ore_growth_state,
+                        &self.session,
+                        &self.object_placement_scope,
+                        &mut self.scenario_rng,
+                        &mut self.native_unique_ids,
+                        &mut self.lifecycle_test_events,
+                        &mut self.sound_events,
+                        &mut self.projectiles,
+                        &mut self.waves,
+                        &mut self.map,
+                        &mut self.dirty_cells,
+                        &self.ares_firestorm,
+                        &mut self.alpha_shapes,
+                        stable_id,
+                        placement,
+                        rules,
+                    ) {
+                        self.apply_call_follow_ups(rules, &mut FrameEffects::default());
                         continue;
                     }
                     let placement = ares_inviso_obstacle(
@@ -356,8 +384,8 @@ impl Simulation {
                         &self.interner,
                         &self.house_alliances,
                         &self.projectiles,
-                        self.resolved_terrain.as_ref(),
-                        self.overlay_grid.as_ref(),
+                        self.map.resolved_terrain.as_ref(),
+                        self.map.overlay_grid.as_ref(),
                         stable_id,
                         placement,
                         rules,
@@ -378,7 +406,7 @@ impl Simulation {
             &mut self.lifecycle_test_events,
             &mut self.projectiles,
             &mut self.waves,
-            self.smudge_grid.as_ref(),
+            self.map.smudge_grid.as_ref(),
             stable_id,
             wave,
         )
@@ -529,9 +557,10 @@ pub(crate) fn debug_assert_logic_membership_consistent(
     );
 }
 
-/// Release test builds have no debug assertions, so the check is a no-op
-/// there, like the `debug_assert!`s it holds. Tests call it without a cfg.
-#[cfg(all(test, not(debug_assertions)))]
+/// Release test and test-support builds have no debug assertions, so the
+/// check is a no-op there, like the `debug_assert!`s it holds. The lifecycle
+/// fixtures are also compiled into the core dependency with test-support.
+#[cfg(all(any(test, feature = "test-support"), not(debug_assertions)))]
 pub(crate) fn debug_assert_logic_membership_consistent(
     _logic: &LogicVector,
     _entities: &EntityStore,
@@ -759,7 +788,7 @@ impl Simulation {
             &mut self.terrain_objects,
             &mut self.projectiles,
             &mut self.waves,
-            self.smudge_grid.as_ref(),
+            self.map.smudge_grid.as_ref(),
             order,
         )
     }
@@ -811,8 +840,8 @@ impl Simulation {
             &mut self.lifecycle_test_events,
             &mut self.projectiles,
             &mut self.waves,
-            &self.resolved_terrain,
-            self.smudge_grid.as_ref(),
+            &self.map.resolved_terrain,
+            self.map.smudge_grid.as_ref(),
             &mut self.alpha_shapes,
             type_id,
             voxel_type,

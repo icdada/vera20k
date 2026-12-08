@@ -88,7 +88,7 @@ impl Simulation {
             &mut self.local_commands,
             &self.dispatch_reserved_slots,
             &mut self.frame_command_admissions,
-            *self.replaying_recorded_commands,
+            self.replaying_recorded_commands,
         )
     }
 }
@@ -149,7 +149,7 @@ impl Simulation {
             &mut self.local_commands,
             &self.dispatch_reserved_slots,
             &mut self.frame_command_admissions,
-            *self.replaying_recorded_commands,
+            self.replaying_recorded_commands,
             command,
         )
     }
@@ -204,7 +204,7 @@ impl Simulation {
             &mut self.local_commands,
             &self.dispatch_reserved_slots,
             &mut self.frame_command_admissions,
-            *self.replaying_recorded_commands,
+            self.replaying_recorded_commands,
             commands,
         )
     }
@@ -676,7 +676,7 @@ impl Simulation {
             &mut self.local_commands,
             &self.dispatch_reserved_slots,
             &mut self.frame_command_admissions,
-            *self.replaying_recorded_commands,
+            self.replaying_recorded_commands,
         )
     }
 }
@@ -743,7 +743,7 @@ impl Simulation {
             &self.local_commands,
             &self.dispatch_reserved_slots,
             &mut self.frame_command_admissions,
-            *self.replaying_recorded_commands,
+            self.replaying_recorded_commands,
             command,
         )
     }
@@ -800,7 +800,7 @@ impl Simulation {
             &self.local_commands,
             &self.dispatch_reserved_slots,
             &mut self.frame_command_admissions,
-            *self.replaying_recorded_commands,
+            self.replaying_recorded_commands,
             commands,
         )
     }
@@ -1059,7 +1059,7 @@ impl Simulation {
             &self.interner,
             &self.session,
             &self.houses,
-            self.resolved_terrain.as_ref(),
+            self.map.resolved_terrain.as_ref(),
             &self.pending_commands,
             &self.local_commands,
             owner,
@@ -1129,7 +1129,7 @@ impl Simulation {
             &self.interner,
             &self.session,
             &self.houses,
-            self.resolved_terrain.as_ref(),
+            self.map.resolved_terrain.as_ref(),
             &self.super_weapons,
             &self.pending_commands,
             &self.local_commands,
@@ -1350,7 +1350,7 @@ impl Simulation {
             &mut self.local_commands,
             &self.dispatch_reserved_slots,
             &mut self.frame_command_admissions,
-            *self.replaying_recorded_commands,
+            self.replaying_recorded_commands,
         )
     }
 }
@@ -1488,7 +1488,7 @@ impl Simulation {
     ) -> Vec<CommandEnvelope> {
         #[cfg(feature = "debug-tools")]
         self.set_debug_session_context(crate::sim::cheats::DebugSessionContext::Replay);
-        *self.replaying_recorded_commands = true;
+        self.replaying_recorded_commands = true;
         self.frame_command_admissions.clear();
         let commands: Vec<_> = commands.into_iter().collect();
         for recorded in &commands {
@@ -2271,28 +2271,19 @@ impl Simulation {
             .expect("component command dispatch must succeed")
     }
 
-    /// Wasm modules' house orders (RFC 0001 section 6g), after the frame's
-    /// player commands: each order is the player commands its house's player
-    /// would send, spread as a player's group order is and executed by the
-    /// same receiver. Returns whether one spawned an object.
-    pub(super) fn run_ext_module_orders(
+    /// VERA improvement: a computer house's own orders (VERA AI's commander,
+    /// `sim::vera_commander`), executed as the Wasm modules' house orders
+    /// are: each group is the player commands its house's player would send,
+    /// spread as a player's group order is and executed by the same receiver.
+    /// Returns whether one spawned an object.
+    pub(crate) fn apply_house_order_groups(
         &mut self,
+        groups: Vec<Vec<CommandEnvelope>>,
         rules: &RuleSet,
         frame_effects: &mut FrameEffects<'_>,
     ) -> bool {
-        if self.ext_modules.is_empty() {
-            return false;
-        }
         let mut spawned = false;
-        for mut order in crate::sim::ext_modules::take_due_orders(
-            &self.substrate.entities,
-            &self.interner,
-            &mut self.houses,
-            &mut self.ext_modules,
-            self.session.binary_frame(),
-            self.session.tick(),
-            rules,
-        ) {
+        for mut order in groups {
             adjust_staged_megamission_destinations(
                 self.playfield_bounds(),
                 self.object_placement_scope_depth(),
@@ -2307,15 +2298,14 @@ impl Simulation {
                 &self.house_alliances,
                 &self.team_script_vm,
                 &self.houses,
-                self.zone_grid.as_ref(),
-                self.resolved_terrain.as_ref(),
-                self.overlay_grid.as_ref(),
+                self.map.zone_grid.as_ref(),
+                self.map.resolved_terrain.as_ref(),
+                self.map.overlay_grid.as_ref(),
                 &self.ares_firestorm,
                 &mut order,
                 rules,
                 None,
             );
-            // One order is one `Commanded` serial.
             self.ext_modules.begin_command_group();
             for command in &order {
                 spawned |= self
@@ -2330,6 +2320,30 @@ impl Simulation {
             }
         }
         spawned
+    }
+
+    /// Wasm modules' house orders (RFC 0001 section 6g), after the frame's
+    /// player commands: each order is the player commands its house's player
+    /// would send, spread as a player's group order is and executed by the
+    /// same receiver. Returns whether one spawned an object.
+    pub(super) fn run_ext_module_orders(
+        &mut self,
+        rules: &RuleSet,
+        frame_effects: &mut FrameEffects<'_>,
+    ) -> bool {
+        if self.ext_modules.is_empty() {
+            return false;
+        }
+        let groups = crate::sim::ext_modules::take_due_orders(
+            &self.substrate.entities,
+            &self.interner,
+            &mut self.houses,
+            &mut self.ext_modules,
+            self.session.binary_frame(),
+            self.session.tick(),
+            rules,
+        );
+        self.apply_house_order_groups(groups, rules, frame_effects)
     }
 }
 
@@ -2366,8 +2380,8 @@ impl Simulation {
                 DoListInsertion::Back,
             );
         }
-        let mut list = std::mem::take(&mut *self.pending_commands);
-        *self.dispatch_reserved_slots = list.native_occupancy();
+        let mut list = std::mem::take(&mut self.pending_commands);
+        self.dispatch_reserved_slots = list.native_occupancy();
         // One scan per command sender, in sender order. A sender is its
         // House's index, as in gamemd's House scan, unless players share
         // Houses (VERA): each of them then gets its own scan of that House.
@@ -2415,10 +2429,10 @@ impl Simulation {
         let result = list.dispatch(clock, &houses, mode, &mut host);
         let spawned = host.spawned;
         let executed = host.executed;
-        *self.dispatch_reserved_slots = Default::default();
-        let mut newly_admitted = std::mem::take(&mut *self.pending_commands);
+        self.dispatch_reserved_slots = Default::default();
+        let mut newly_admitted = std::mem::take(&mut self.pending_commands);
         list.append_retained(&mut newly_admitted);
-        *self.pending_commands = list;
+        self.pending_commands = list;
         result
             .map(|summary| (summary.executed, spawned))
             .map_err(|cause| (cause, executed, spawned))
@@ -2571,9 +2585,9 @@ impl DoListHost<QueuedCommand> for WorldCommandHost<'_, '_, '_> {
             &self.sim.house_alliances,
             &self.sim.team_script_vm,
             &self.sim.houses,
-            self.sim.zone_grid.as_ref(),
-            self.sim.resolved_terrain.as_ref(),
-            self.sim.overlay_grid.as_ref(),
+            self.sim.map.zone_grid.as_ref(),
+            self.sim.map.resolved_terrain.as_ref(),
+            self.sim.map.overlay_grid.as_ref(),
             &self.sim.ares_firestorm,
             entries,
             self.rules,

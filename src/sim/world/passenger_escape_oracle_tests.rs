@@ -208,7 +208,7 @@ fn scene(input: &Value) -> Scene {
     let floor = crate::sim::movement::ground_pose::ground_surface_z_at(
         world_xy,
         false,
-        sim.resolved_terrain.as_ref(),
+        sim.map.resolved_terrain.as_ref(),
         None,
     )
     .unwrap();
@@ -288,7 +288,7 @@ fn scene(input: &Value) -> Scene {
                 &mut sim.lifecycle_test_events,
                 &mut sim.projectiles,
                 &mut sim.waves,
-                sim.smudge_grid.as_ref(),
+                sim.map.smudge_grid.as_ref(),
                 id
             ));
             // A target to drop: Assign_Target(NULL) is the only writer here.
@@ -299,8 +299,14 @@ fn scene(input: &Value) -> Scene {
                 Some(TargetKind::Entity(attacker)),
                 None,
             );
+            let (entity, passive_scan) = sim
+                .substrate
+                .entities
+                .get_mut_with_passive_scan(id)
+                .unwrap();
             crate::sim::mission::concrete_effects::represented_assign_target_admitted(
-                sim.substrate.entities.get_mut(id).unwrap(),
+                entity,
+                passive_scan,
                 Some(TargetKind::Entity(attacker)),
                 stored,
                 rules.ares_form(),
@@ -360,7 +366,7 @@ fn scene(input: &Value) -> Scene {
     }
     // The oracle seeds the Scenario stream 31 and draws nothing before the
     // block.
-    *sim.scenario_rng = SimRng::new(31);
+    sim.scenario_rng = SimRng::new(31);
     sim.substrate.pending_delete.clear_for_test();
     Scene {
         sim,
@@ -529,7 +535,7 @@ fn compare(row: &Value) {
                 crate::sim::movement::ground_pose::ground_surface_z_at(
                     [want[0] as i32, want[1] as i32],
                     false,
-                    sim.resolved_terrain.as_ref(),
+                    sim.map.resolved_terrain.as_ref(),
                     None,
                 )
                 .unwrap(),
@@ -591,6 +597,7 @@ fn compare(row: &Value) {
 }
 
 #[test]
+#[ignore = "slow; CI runs it"]
 fn passenger_escape_matches_the_original_rows() {
     let corpus = corpus();
     let rows = corpus["rows"].as_array().unwrap();

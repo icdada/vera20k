@@ -100,10 +100,10 @@ impl<'a> SimulationAuthoredLoadHost<'a> {
             &mut self.sim.sound_events,
             &mut self.sim.projectiles,
             &mut self.sim.waves,
-            &mut self.sim.resolved_terrain,
-            &self.sim.shared_cell_dummy,
-            &mut self.sim.overlay_grid,
-            &mut self.sim.smudge_grid,
+            &mut self.sim.map.resolved_terrain,
+            &self.sim.map.shared_cell_dummy,
+            &mut self.sim.map.overlay_grid,
+            &mut self.sim.map.smudge_grid,
             &mut self.sim.dirty_cells,
             &mut self.sim.alpha_shapes,
             self.rules,
@@ -280,10 +280,10 @@ impl AuthoredOverlayLoadHost for SimulationAuthoredLoadHost<'_> {
             &mut self.sim.sound_events,
             &mut self.sim.projectiles,
             &mut self.sim.waves,
-            &mut self.sim.resolved_terrain,
-            &self.sim.shared_cell_dummy,
-            &mut self.sim.overlay_grid,
-            &mut self.sim.smudge_grid,
+            &mut self.sim.map.resolved_terrain,
+            &self.sim.map.shared_cell_dummy,
+            &mut self.sim.map.overlay_grid,
+            &mut self.sim.map.smudge_grid,
             &mut self.sim.dirty_cells,
             &mut self.sim.alpha_shapes,
             self.rules,
@@ -390,7 +390,7 @@ mod tests {
         let mut sim = Simulation::with_seed(0);
         sim.session
             .set_map_name_for_test("authored ART owner".into());
-        *sim.native_unique_ids = Some(NativeUniqueIdCursor::test_at_current_value(700));
+        sim.native_unique_ids = Some(NativeUniqueIdCursor::test_at_current_value(700));
         let before_rng = crate::sim::world::sim_state_access::rng_state(
             &sim.scenario_rng,
             &sim.main_rng,
@@ -459,8 +459,8 @@ mod tests {
             &mut restored.session,
             &mut restored.main_rng,
             &mut restored.mapgen_rng,
-            &mut restored.resolved_terrain,
-            &mut restored.shared_cell_dummy,
+            &mut restored.map.resolved_terrain,
+            &mut restored.map.shared_cell_dummy,
             crate::sim::world::SnapshotProcessState::Live(&sim),
         );
         assert_eq!(
@@ -492,7 +492,7 @@ mod tests {
         reload
             .session
             .set_map_name_for_test("authored ART owner".into());
-        *reload.native_unique_ids = Some(NativeUniqueIdCursor::test_at_current_value(700));
+        reload.native_unique_ids = Some(NativeUniqueIdCursor::test_at_current_value(700));
         SimulationAuthoredLoadHost::new(
             &mut reload,
             &mut reload_rules,

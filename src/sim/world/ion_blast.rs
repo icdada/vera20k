@@ -42,7 +42,6 @@ use crate::sim::rocking::ion_blast;
 use crate::sim::scenario_session::ScenarioSession;
 use crate::sim::world::sim_state_access::effective_shared_cell_dummy;
 use crate::sim::world::trigger_camera::trigger_waypoint_ground_coord;
-use crate::util::forked::Forked;
 use serde::{Deserialize, Serialize};
 use std::hash::{Hash, Hasher};
 
@@ -113,12 +112,12 @@ pub(super) fn save<S: serde::Serializer>(
 }
 pub(super) fn load<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
-) -> Result<Forked<IonBlasts>, D::Error> {
+) -> Result<IonBlasts, D::Error> {
     // A file supplies the same pending damage that save writes. A visual
     // ripple can return only from the live world's RetainedDominatorRipples.
     let mut blasts = Vec::<IonBlast>::deserialize(deserializer)?;
     blasts.retain(|blast| !blast.skip_forces);
-    Ok(Forked::new(IonBlasts(blasts)))
+    Ok(IonBlasts(blasts))
 }
 
 impl Simulation {
@@ -144,7 +143,7 @@ impl Simulation {
     pub(crate) fn trigger_ion_blast(&mut self, waypoint: i32) -> bool {
         trigger_ion_blast(
             &self.session,
-            self.resolved_terrain.as_ref(),
+            self.map.resolved_terrain.as_ref(),
             &mut self.ion_blasts,
             waypoint,
         )
@@ -283,8 +282,8 @@ impl Simulation {
                         &self.substrate.occupancy,
                         &mut self.substrate.entities,
                         &self.interner,
-                        self.resolved_terrain.as_ref(),
-                        &self.shared_cell_dummy,
+                        self.map.resolved_terrain.as_ref(),
+                        &self.map.shared_cell_dummy,
                         self.session.binary_frame(),
                         blast,
                         rules,
@@ -337,8 +336,8 @@ impl Simulation {
         let impact = ProjectileCoord::new(coord[0], coord[1], coord[2]);
         //53CC63..53CD14 selects raw cell land, not overlay/nav passability.
         let anim = if detonation_anim::land_at(
-            self.resolved_terrain.as_ref(),
-            &self.shared_cell_dummy,
+            self.map.resolved_terrain.as_ref(),
+            &self.map.shared_cell_dummy,
             impact,
         ) == 2
         {
@@ -380,10 +379,10 @@ impl Simulation {
                 &mut self.sound_events,
                 &mut self.projectiles,
                 &mut self.waves,
-                &mut self.resolved_terrain,
-                &self.shared_cell_dummy,
-                &mut self.overlay_grid,
-                &mut self.smudge_grid,
+                &mut self.map.resolved_terrain,
+                &self.map.shared_cell_dummy,
+                &mut self.map.overlay_grid,
+                &mut self.map.smudge_grid,
                 &mut self.dirty_cells,
                 &mut self.alpha_shapes,
                 rules,
@@ -393,15 +392,15 @@ impl Simulation {
         }
         //53CD67 re-queries after both Anim.Start callbacks. Only raw100
         //adds the separate AA013C deck (416), not the broader flags500 gate.
-        let deck_z = if let Some(terrain) = self.resolved_terrain.as_ref() {
+        let deck_z = if let Some(terrain) = self.map.resolved_terrain.as_ref() {
             let query = NativeCellQuery::canonical(terrain);
             let cell = query.lookup_world(coord[0], coord[1]);
             (query.flags(cell) & 0x100 != 0)
                 .then(|| crate::sim::movement::ground_pose::deck_surface_z(&query, cell, coord[2]))
         } else {
             let dummy = effective_shared_cell_dummy(
-                self.resolved_terrain.as_ref(),
-                &self.shared_cell_dummy,
+                self.map.resolved_terrain.as_ref(),
+                &self.map.shared_cell_dummy,
             );
             dummy.stamp_coord(
                 (coord[0] / 256) as i16 as i32,
@@ -505,15 +504,18 @@ fn apply_ion_blast_forces(
                         let loaded = interner
                             .type_handle(entity.type_ref(), rules)
                             .is_some_and(|handle| rules.object_has_loaded_voxel(handle));
-                        let entity = entities.get_mut(id).unwrap();
                         //53CF56..53CF7F occurs BEFORE the loaded-VXL gate.
+                        if sample > 0 {
+                            entities.lift_by_ion_blast(
+                                id,
+                                (spiral_point(i32::from(sample)).1 as i8).wrapping_mul(2),
+                            );
+                        }
+                        let entity = entities.get_mut(id).unwrap();
                         if sample > 0 {
                             entity
                                 .foot_speed
                                 .set_speed_fraction(crate::util::fixed_math::SIM_ZERO);
-                            entity.lift_by_ion_blast(
-                                (spiral_point(i32::from(sample)).1 as i8).wrapping_mul(2),
-                            );
                         }
                         if sample >= 0 && loaded {
                             ion_blast::apply(

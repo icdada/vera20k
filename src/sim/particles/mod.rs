@@ -32,7 +32,6 @@ use crate::sim::world::ObjectSubstrate;
 use crate::sim::world::Simulation;
 use crate::sim::world::particle_rng;
 use crate::sim::world::unlimbo_particle_alpha_shape;
-use crate::util::forked::Forked;
 use crate::util::native_x87::{NativeF32Bits, NativeF64Bits};
 use glam::IVec3;
 use serde::{Deserialize, Serialize};
@@ -970,10 +969,9 @@ struct PresentedSystems {
     /// The unique id (AbstractClass+10) the next one takes: a particle's
     /// state-AI cadence reads its parity (`system_ai::state_advance_due`).
     next_unique_id: i32,
-    /// The stream their draws take in place of Scenario's, held as Scenario's
-    /// is, so the Smoke AI, which takes its stream for writing only on the
-    /// frames it draws, takes either ([`ParticleSystemStore::system_and_rng_mut`]).
-    rng: Forked<SimRng>,
+    /// The stream their draws take in place of Scenario's
+    /// ([`ParticleSystemStore::system_and_rng_mut`]).
+    rng: SimRng,
     /// The damage smoke each owner has, by owner: the presentation's side of
     /// `TechnoClass+0x310` (`crate::sim::particles::spawn::maintain_damage_smoke_after_receive`).
     /// Like that slot, which the smoke's own Limbo clears, it names the smoke
@@ -999,7 +997,7 @@ impl Default for PresentedSystems {
             systems: BTreeMap::new(),
             next_id: PRESENTED_ID_BASE,
             next_unique_id: 1,
-            rng: Forked::new(SimRng::new(PRESENTED_RNG_SEED)),
+            rng: SimRng::new(PRESENTED_RNG_SEED),
             damage_smoke: BTreeMap::new(),
             damage_smoke_owners: BTreeMap::new(),
             names: BTreeSet::new(),
@@ -1046,7 +1044,39 @@ pub enum DisplayParticlePlace {
     Detached,
 }
 
+/// Live particle and system counts across shared, detached, presentation and
+/// Ares particle storage. Derived observation only; never saved or hashed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ParticleStoreCounts {
+    pub systems: usize,
+    pub particles: usize,
+}
+
 impl ParticleSystemStore {
+    /// Count live particle systems and particles across shared, detached,
+    /// presentation and Ares storage. Derived observation only.
+    pub fn counts(&self) -> ParticleStoreCounts {
+        let system_particles = |sys: &ParticleSystem| {
+            sys.particles.len()
+                + sys
+                    .ares
+                    .as_ref()
+                    .map_or(0, |ext| ext.particles().len() + ext.smoke().len())
+        };
+        let shared_particles: usize = self.systems.values().map(system_particles).sum();
+        let detached_particles = self
+            .detached_particles
+            .values()
+            .filter(|particle| particle.draws())
+            .count();
+        let presented_particles: usize =
+            self.presented.systems.values().map(system_particles).sum();
+        ParticleStoreCounts {
+            systems: self.systems.len() + self.presented.systems.len(),
+            particles: shared_particles + detached_particles + presented_particles,
+        }
+    }
+
     pub(crate) fn gas_cloud_system(&self) -> Option<u64> {
         self.gas_cloud_system
     }
@@ -1301,7 +1331,7 @@ impl ParticleSystemStore {
             presented.names.remove(&(object, id));
         }
         // As the Limbo of a shared smoke clears its owner's `+0x310`
-        // (control 1, `retire_particle_system`).
+        // (control 1, the expiry `begin_particle_system_retirement` asks for).
         if let Some(owner) = presented.damage_smoke_owners.remove(&id) {
             presented.damage_smoke.remove(&owner);
         }
@@ -1620,7 +1650,7 @@ mod tests {
             &mut sim.substrate,
             &mut sim.scenario_rng,
             &mut sim.native_unique_ids,
-            sim.resolved_terrain.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
             &mut sim.alpha_shapes,
         );
         assert_eq!(particle.lifetime_remaining(), 0);
@@ -1656,9 +1686,9 @@ mod tests {
                 &mut sim.projectiles,
                 &mut sim.waves,
                 &sim.effect_anims,
-                sim.resolved_terrain.as_ref(),
-                &sim.shared_cell_dummy,
-                sim.smudge_grid.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
+                &sim.map.shared_cell_dummy,
+                sim.map.smudge_grid.as_ref(),
                 &mut sim.alpha_shapes,
                 rules.ps_type_id_by_name(name).unwrap(),
                 IVec3::new(0x880, 0x880, 0),
@@ -1703,10 +1733,10 @@ mod tests {
             &mut sim.substrate,
             &mut sim.scenario_rng,
             &mut sim.native_unique_ids,
-            sim.resolved_terrain.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
             &mut sim.alpha_shapes,
         );
-        *sim.scenario_rng = crate::sim::rng::SimRng::with_next_draws_for_test(&[0, 0, 0x8000_0000]);
+        sim.scenario_rng = crate::sim::rng::SimRng::with_next_draws_for_test(&[0, 0, 0x8000_0000]);
         sim.session.set_binary_frame_for_test(0);
 
         let _ = gas::tick_particle(
@@ -1741,8 +1771,8 @@ mod tests {
             &mut sim.lifecycle_test_events,
             &mut sim.projectiles,
             &mut sim.waves,
-            sim.resolved_terrain.as_ref(),
-            sim.smudge_grid.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
+            sim.map.smudge_grid.as_ref(),
             &mut sim.alpha_shapes,
             &rules,
         )

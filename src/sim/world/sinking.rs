@@ -40,7 +40,7 @@ pub(crate) enum LivingSinkTrigger {
 pub struct SinkingState {
     active: bool,
     sound_edge_seen: bool,
-    /// Sinking through broken ice (Firestorm 2.0 Unit+0x1F4, docs/ts-ice.md):
+    /// Sinking through broken ice (Firestorm 2.0 Unit+0x1F4, docs/en/ts-ice.md):
     /// Unit AI drifts the hull down instead of the ship sink's fall.
     ice: bool,
 }
@@ -59,6 +59,12 @@ impl std::hash::Hash for SinkingState {
 impl SinkingState {
     pub fn is_active(self) -> bool {
         self.active
+    }
+
+    /// Whether [`Simulation::sinking_edge_sounds`] has an unobserved transition
+    /// to emit or latch this frame.
+    pub(crate) const fn sound_edge_pending(self) -> bool {
+        self.active != self.sound_edge_seen
     }
 
     pub(crate) fn is_default(self) -> bool {
@@ -109,7 +115,7 @@ pub fn begin_ship_sinking(
     entity.lifecycle.restore_alive();
     entity.sinking.active = true;
     // The Stun is this start's last act: left for the world caller
-    // ([`CallFollowUp::Stun`]), which makes it right after this returns.
+    // ([`CallFollowUp::Stun`]), which makes it when its call returns.
     call_follow_ups.push(CallFollowUp::Stun { id });
 }
 
@@ -154,7 +160,7 @@ pub(crate) fn begin_living_ship_sinking(
     call_follow_ups.push(CallFollowUp::Stun { id });
 }
 
-/// A unit sinking through broken ice (docs/ts-ice.md): Firestorm 2.0
+/// A unit sinking through broken ice (docs/en/ts-ice.md): Firestorm 2.0
 /// sets Unit+0x1F4 and calls Stun (vt+0x2E4) from Break_Ice
 /// (0x520c06..0x520c0c) and from Per_Cell_Process (0x651963..0x65196a).
 pub(crate) fn begin_ice_sinking(
@@ -220,7 +226,11 @@ impl Simulation {
                     },
                 });
             }
-        } else if !entity.move_sound.is_active() {
+        } else if !substrate
+            .entities
+            .move_sound(id)
+            .is_some_and(super::MoveSoundState::is_active)
+        {
             sound_events.emit(SimSoundEvent::ObjectSoundReleased { owner: id });
         }
         if let Some(entity) = substrate.entities.get_mut(id) {
@@ -257,7 +267,7 @@ impl Simulation {
         let floor = ground_surface_z_at(
             [coord.x, coord.y],
             entity.on_bridge(),
-            self.resolved_terrain.as_ref(),
+            self.map.resolved_terrain.as_ref(),
             None,
         )
         .unwrap_or(0);
@@ -276,11 +286,11 @@ impl Simulation {
             &self.fog,
             &mut self.lifecycle_test_events,
             &mut self.houses,
-            &mut self.zone_grid,
-            &mut self.path_grid,
-            &self.structure_navigation_cells,
-            &mut self.resolved_terrain,
-            &mut self.overlay_grid,
+            &mut self.map.zone_grid,
+            &mut self.map.path_grid,
+            &self.map.structure_navigation_cells,
+            &mut self.map.resolved_terrain,
+            &mut self.map.overlay_grid,
             &mut self.power_states,
             &self.trigger_runtime,
             id,
@@ -333,10 +343,10 @@ impl Simulation {
                 &mut self.sound_events,
                 &mut self.projectiles,
                 &mut self.waves,
-                &mut self.resolved_terrain,
-                &self.shared_cell_dummy,
-                &mut self.overlay_grid,
-                &mut self.smudge_grid,
+                &mut self.map.resolved_terrain,
+                &self.map.shared_cell_dummy,
+                &mut self.map.overlay_grid,
+                &mut self.map.smudge_grid,
                 &mut self.dirty_cells,
                 &mut self.alpha_shapes,
                 rules,
@@ -394,11 +404,11 @@ impl Simulation {
             &self.fog,
             &mut self.lifecycle_test_events,
             &mut self.houses,
-            &mut self.zone_grid,
-            &mut self.path_grid,
-            &self.structure_navigation_cells,
-            &mut self.resolved_terrain,
-            &mut self.overlay_grid,
+            &mut self.map.zone_grid,
+            &mut self.map.path_grid,
+            &self.map.structure_navigation_cells,
+            &mut self.map.resolved_terrain,
+            &mut self.map.overlay_grid,
             &mut self.power_states,
             &self.trigger_runtime,
             id,
@@ -409,7 +419,7 @@ impl Simulation {
         let floor = ground_surface_z_at(
             [coord.x, coord.y],
             on_bridge,
-            self.resolved_terrain.as_ref(),
+            self.map.resolved_terrain.as_ref(),
             None,
         )
         .unwrap_or(0);

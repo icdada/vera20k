@@ -42,8 +42,9 @@
 //!   invoker on this branch).
 //! - `Crit.SuppressWhenIntercepted` is read but VERA tracks no intercepted
 //!   bullet, so the bullet's `false` value never suppresses.
-//! - `Crit.AffectsTarget` treats every building as a plain building; native's
-//!   `IsStrange` split has no VERA reader.
+//! - `Crit.AffectsTarget` treats every building as a plain building; the
+//!   `IsStrange` split is not applied there even though
+//!   [`crate::rules::object_type::ObjectType::is_1x1_with_undeploy`] answers it.
 //! - `ApplyPerTargetEffectsOnDetonate=no`: native skips this prefix and runs
 //!   `DetonateOnOneUnit` from `TechnoClass::ReceiveDamage` for every target
 //!   that receives non-zero damage, with the attacker's house. VERA keeps the
@@ -54,7 +55,7 @@ use super::combat_aoe::AreaDamageReceiver;
 use super::effects::DeathEffects;
 use super::receiver_call::EntityDamageEvent;
 use super::world_receiver::{
-    ReceiverRun, apply_area_damage_in_run_with_target, commit_entities, commit_projectiles,
+    ReceiverRun, apply_area_damage_in_run, commit_entities, commit_projectiles,
 };
 use crate::map::entities::EntityCategory;
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
@@ -188,10 +189,10 @@ pub(crate) fn detonate(
                 &mut world.sound_events,
                 &mut world.projectiles,
                 &mut world.waves,
-                &mut world.resolved_terrain,
-                &world.shared_cell_dummy,
-                &mut world.overlay_grid,
-                &mut world.smudge_grid,
+                &mut world.map.resolved_terrain,
+                &world.map.shared_cell_dummy,
+                &mut world.map.overlay_grid,
+                &mut world.map.smudge_grid,
                 &mut world.dirty_cells,
                 &mut world.alpha_shapes,
                 rules,
@@ -205,7 +206,7 @@ pub(crate) fn detonate(
     let mut active = false;
     for target_id in detonation_targets(
         &world.substrate.entities,
-        world.resolved_terrain.as_ref(),
+        world.map.resolved_terrain.as_ref(),
         warhead,
         impact,
         intended_target,
@@ -217,7 +218,7 @@ pub(crate) fn detonate(
             &world.session,
             &world.house_alliances,
             &world.houses,
-            world.resolved_terrain.as_ref(),
+            world.map.resolved_terrain.as_ref(),
             rules,
             warhead,
             house,
@@ -503,7 +504,7 @@ fn apply_one(
             return false;
         }
     }
-    let land = world.resolved_terrain.as_ref().and_then(|terrain| {
+    let land = world.map.resolved_terrain.as_ref().and_then(|terrain| {
         terrain
             .cell(target.position.rx(), target.position.ry())
             .and_then(|cell| LandType::from_index(cell.land_type))
@@ -553,7 +554,7 @@ fn crit_effects(
     };
     let coord = crate::sim::movement::ground_pose::object_get_coords(
         target,
-        world.resolved_terrain.as_ref(),
+        world.map.resolved_terrain.as_ref(),
     );
     let anim_coord = crate::sim::anim_class::AnimWorldCoord {
         x: coord.x,
@@ -587,10 +588,10 @@ fn crit_effects(
                     &mut world.sound_events,
                     &mut world.projectiles,
                     &mut world.waves,
-                    &mut world.resolved_terrain,
-                    &world.shared_cell_dummy,
-                    &mut world.overlay_grid,
-                    &mut world.smudge_grid,
+                    &mut world.map.resolved_terrain,
+                    &world.map.shared_cell_dummy,
+                    &mut world.map.overlay_grid,
+                    &mut world.map.smudge_grid,
                     &mut world.dirty_cells,
                     &mut world.alpha_shapes,
                     rules,
@@ -625,10 +626,10 @@ fn crit_effects(
                 &mut world.sound_events,
                 &mut world.projectiles,
                 &mut world.waves,
-                &mut world.resolved_terrain,
-                &world.shared_cell_dummy,
-                &mut world.overlay_grid,
-                &mut world.smudge_grid,
+                &mut world.map.resolved_terrain,
+                &world.map.shared_cell_dummy,
+                &mut world.map.overlay_grid,
+                &mut world.map.smudge_grid,
                 &mut world.dirty_cells,
                 &mut world.alpha_shapes,
                 rules,
@@ -684,7 +685,7 @@ fn crit_effects(
             // The pings follow the area's effects in `effects`, so they
             // gather apart first.
             let mut pings = Vec::new();
-            let (nested, _crit_active, _area_result) = apply_area_damage_in_run_with_target(
+            let (nested, _crit_active, _area_result) = apply_area_damage_in_run(
                 world,
                 run,
                 rules,

@@ -1,4 +1,4 @@
-//! Firestorm 2.0's webs (docs/ts-webs.md) through the production detonation,
+//! Firestorm 2.0's webs (docs/en/ts-webs.md) through the production detonation,
 //! receiver, Doing and weapon-choice owners: `BulletClass::Detonate`'s
 //! Webby branch (0x004465B0), `InfantryClass::Take_Damage`'s web arm
 //! (0x004D2380), `Doing_AI` (0x004D8A20) and `What_Weapon_Should_I_Use`
@@ -133,7 +133,7 @@ fn scene(rules: &RuleSet) -> (Simulation, PathGrid, [u64; 3]) {
     intern_rule_type_ids(&mut sim.interner, rules);
     sim.resolve_type_handles(rules);
     sim.set_input_delay_ticks(0);
-    let grid = path_grid_snapshot(&sim.path_grid)
+    let grid = path_grid_snapshot(&sim.map.path_grid)
         .map(|grid| (*grid).clone())
         .unwrap();
     let mut spawn = |kind, owner, rx| {
@@ -177,12 +177,7 @@ fn web_left(sim: &Simulation, id: u64) -> i32 {
 }
 
 fn doing(sim: &Simulation, id: u64) -> i32 {
-    sim.entities()
-        .get(id)
-        .unwrap()
-        .infantry_sprite_pose()
-        .unwrap()
-        .0
+    sim.entities().infantry_sprite_pose(id).unwrap().0
 }
 
 /// The burst webs the man it hits without harming him and leaves one web
@@ -199,7 +194,7 @@ fn a_web_holds_a_man_unharmed_and_spares_the_web_immune() {
     assert_eq!(man_entity.health.current(), 125, "a web does no damage");
     assert_eq!(web_left(&sim, man), 60);
     assert_eq!(doing(&sim, man), DO_STRUGGLE);
-    assert!(man_entity.is_immobilized(frame));
+    assert!(sim.entities().is_immobilized(man, frame));
     assert_eq!(sim.entities().get(cyborg).unwrap().health.current(), 300);
     assert_eq!(web_left(&sim, cyborg), 0, "IsWebImmune");
 
@@ -271,10 +266,10 @@ fn a_web_gun_is_chosen_only_against_a_man_it_can_web() {
             Some(&TargetKind::Entity(target)),
             &sim.substrate.entities,
             &sim.terrain_objects,
-            sim.overlay_grid.as_ref(),
+            sim.map.overlay_grid.as_ref(),
             sim.session.binary_frame(),
             &sim.interner,
-            sim.resolved_terrain.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
             None,
         )
         .unwrap()
@@ -294,7 +289,7 @@ fn each_cell_is_webbed_right_after_its_particle_is_made() {
     use crate::sim::rng::SimRng;
     let rules = rules_from(&RULES.replace("WebDurationVariation=0", "WebDurationVariation=7"));
     let (mut sim, _, [spider, man, _]) = scene(&rules);
-    *sim.scenario_rng = SimRng::with_next_draws_for_test(&[0, 0, 0, 3, 0, 0, 0, 0]);
+    sim.scenario_rng = SimRng::with_next_draws_for_test(&[0, 0, 0, 3, 0, 0, 0, 0]);
     web(&mut sim, &rules, spider, man);
     let variation = SimRng::with_next_draws_for_test(&[3]).next_range_i32_inclusive(-7, 7);
     assert_eq!(web_left(&sim, man), 60 + variation);
@@ -316,8 +311,8 @@ fn a_web_particle_without_a_webby_warhead_leaves_its_cell_unharmed() {
         &mut sim.lifecycle_test_events,
         &mut sim.projectiles,
         &mut sim.waves,
-        sim.resolved_terrain.as_ref(),
-        sim.smudge_grid.as_ref(),
+        sim.map.resolved_terrain.as_ref(),
+        sim.map.smudge_grid.as_ref(),
         &mut sim.alpha_shapes,
         rules.ps_type_id_by_name("SAWebSys").unwrap(),
         point,
@@ -332,7 +327,7 @@ fn a_web_particle_without_a_webby_warhead_leaves_its_cell_unharmed() {
         &mut sim.substrate,
         &mut sim.scenario_rng,
         &mut sim.native_unique_ids,
-        sim.resolved_terrain.as_ref(),
+        sim.map.resolved_terrain.as_ref(),
         &mut sim.alpha_shapes,
         system,
         point,

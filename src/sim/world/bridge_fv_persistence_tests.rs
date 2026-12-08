@@ -14,12 +14,17 @@ use serde_json::{Value, json};
 
 fn authority(sim: &Simulation, source: u64, expected_load: bool) -> Value {
     let mut actor = sim.substrate.entities.get(source).unwrap().clone();
+    let owed = sim.substrate.entities.owed_visits(source);
+    if owed != 0 {
+        actor.settle_sleep(owed);
+    }
+    let mut hot = sim.substrate.entities.hot_of(source).unwrap();
     if expected_load {
         // Unit/Foot Load executes FootClass::Load's audio-reset tail
         // @ 0x004DB60D..0x004DB624, rebuilding Foot+0x544 and clearing the
         // logical MoveSound latch/countdown at +0x53C/+0x540. Compare the
         // saved authority with the original post-Load fields.
-        actor.move_sound = crate::sim::world::MoveSoundState::default();
+        hot.clear_move_sound_for_test();
     }
     let bullets: Vec<_> = sim
         .projectiles
@@ -37,7 +42,8 @@ fn authority(sim: &Simulation, source: u64, expected_load: bool) -> Value {
         })
         .collect();
     json!({
-        "actor":actor,"actor_in_logic":actor.seldom.in_logic_vector.is_member(),
+        "actor":actor,"actor_hot":crate::util::sha256::sha256_hex(&save_codec::serialize(&crate::sim::game_entity::GameEntityWireRef::from_parts(&actor, hot, 0)).unwrap()),
+        "actor_in_logic":actor.seldom.in_logic_vector.is_member(),
         "bullets":bullets,
         "anims":sim.substrate.anims.iter().map(|(_, anim)|
             json!({"state":anim,"in_logic":anim.in_logic_vector(),
@@ -49,7 +55,7 @@ fn authority(sim: &Simulation, source: u64, expected_load: bool) -> Value {
         "next_stable_id":sim.next_stable_object_id(),
         "clock":[sim.session.tick(), u64::from(sim.session.binary_frame())],
         "bridge_authority":crate::util::sha256::sha256_hex(
-            &save_codec::serialize(&sim.bridge_state).unwrap()),
+            &save_codec::serialize(&sim.map.bridge_state).unwrap()),
         "cell_memberships":crate::util::sha256::sha256_hex(
             &save_codec::serialize(&sim.substrate.occupancy).unwrap()),
     })
@@ -114,7 +120,14 @@ fn checkpoint(
             (48..=59).flat_map(|y| (84..=90).map(move |x| (x, y))),
         ),
         transients: transient_ids(sim, ambient),
-        collapsed: sim.overlay_grid.as_ref().unwrap().cell(87, 54).overlay_id == Some(232),
+        collapsed: sim
+            .map
+            .overlay_grid
+            .as_ref()
+            .unwrap()
+            .cell(87, 54)
+            .overlay_id
+            == Some(232),
     }
 }
 
@@ -143,7 +156,7 @@ fn retail_fv_pursuit_missiles_collapse_and_guard_survive_restore_with_map_streng
     let map_path = directory.path().join("XMP03T4.MAP");
     let pristine = {
         let (healthy, _) = prepared_paid_scene("healthy", Some(&map_path));
-        healthy.sim().resolved_terrain.as_ref().unwrap().clone()
+        healthy.sim().map.resolved_terrain.as_ref().unwrap().clone()
     };
     let (mut scene, ambient) = prepared_paid_scene("damaged", Some(&map_path));
     assert_eq!(
@@ -193,7 +206,14 @@ fn retail_fv_pursuit_missiles_collapse_and_guard_survive_restore_with_map_streng
             }
             2 if output.tick.bridge_state_changed
                 && actor.attack_target.target().is_none()
-                && sim.overlay_grid.as_ref().unwrap().cell(87, 54).overlay_id == Some(232) =>
+                && sim
+                    .map
+                    .overlay_grid
+                    .as_ref()
+                    .unwrap()
+                    .cell(87, 54)
+                    .overlay_id
+                    == Some(232) =>
             {
                 Some("collapsed")
             }

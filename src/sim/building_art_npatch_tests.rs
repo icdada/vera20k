@@ -91,10 +91,10 @@ fn npatch_tech_derrick_pump_starts_on_capture_not_placement() {
         &mut sim.projectiles,
         &mut sim.waves,
         &mut sim.expiry_listeners,
-        &mut sim.resolved_terrain,
-        &sim.shared_cell_dummy,
-        &mut sim.overlay_grid,
-        &mut sim.smudge_grid,
+        &mut sim.map.resolved_terrain,
+        &sim.map.shared_cell_dummy,
+        &mut sim.map.overlay_grid,
+        &mut sim.map.smudge_grid,
         &mut sim.dirty_cells,
         &sim.power_states,
         &mut sim.alpha_shapes,
@@ -128,10 +128,10 @@ fn npatch_tech_derrick_pump_starts_on_capture_not_placement() {
         &mut sim.projectiles,
         &mut sim.waves,
         &mut sim.expiry_listeners,
-        &mut sim.resolved_terrain,
-        &sim.shared_cell_dummy,
-        &mut sim.overlay_grid,
-        &mut sim.smudge_grid,
+        &mut sim.map.resolved_terrain,
+        &sim.map.shared_cell_dummy,
+        &mut sim.map.overlay_grid,
+        &mut sim.map.smudge_grid,
         &mut sim.dirty_cells,
         &sim.power_states,
         &mut sim.alpha_shapes,
@@ -174,7 +174,11 @@ fn npatch_tech_derrick_pump_starts_on_capture_not_placement() {
         None,
         &mut crate::sim::world::FrameEffects::default(),
     );
-    assert!(pump(&sim, owned).is_some(), "an owned derrick pumps");
+    let owned_anim = pump(&sim, owned).expect("an owned derrick pumps");
+    assert!(
+        !sim.anim(owned_anim).unwrap().runtime().paused,
+        "NPatch real-house derrick runs unpaused even with default PauseUncapturedTechAnims"
+    );
 
     // The gate is scoped to `NeedsEngineer=`: a non-tech building still
     // animates from its first opening while neutral-owned.

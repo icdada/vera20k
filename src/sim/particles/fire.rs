@@ -42,6 +42,7 @@ use crate::sim::world::AlphaShapes;
 use crate::sim::world::ObjectSubstrate;
 use crate::sim::world::cell_objects;
 use crate::sim::world::effective_shared_cell_dummy;
+use crate::sim::world::lifecycle::logic_objects::retire_particle;
 use crate::sim::world::particle_rng;
 use crate::sim::world::{Simulation, UninitContext};
 use crate::util::native_x87::{
@@ -175,7 +176,7 @@ impl FireWorld for LiveFire<'_> {
                     &FireSource::of_entity(entity),
                     interner.object_type(entity.type_ref(), rules)?,
                     0,
-                    (entity.seldom.weapon_burst.index() & 1) as u8,
+                    entity.seldom.weapon_burst.index(),
                     crate::rules::flh::Flh::default(),
                 )
                 .coord;
@@ -246,16 +247,8 @@ impl FireWorld for LiveFire<'_> {
 }
 
 /// `ParticleSystemClass::AI_Fire @ 0x0062F9A0`. The system stays in the
-/// store: a particle's damage reaches other objects synchronously.
-pub(super) fn tick_system(
-    sim: &mut Simulation,
-    rules: &RuleSet,
-    system: u64,
-    context: UninitContext<'_>,
-) {
-    tick_system_with(sim, rules, system, &mut LiveFire(context));
-}
-
+/// store: a particle's damage reaches other objects synchronously. The live
+/// game's `world` is [`LiveFire`].
 pub(super) fn tick_system_with(
     sim: &mut Simulation,
     rules: &RuleSet,
@@ -287,8 +280,8 @@ pub(super) fn tick_system_with(
         }
         super::system_ai::move_dispatch(
             &mut p,
-            sim.resolved_terrain.as_ref(),
-            &sim.shared_cell_dummy,
+            sim.map.resolved_terrain.as_ref(),
+            &sim.map.shared_cell_dummy,
             sim.session.binary_frame(),
             rules,
         );
@@ -313,7 +306,12 @@ pub(super) fn tick_system_with(
             .get_mut(system)
             .and_then(|sys| sys.remove_expired_child(id));
         if let Some(particle) = particle {
-            sim.retire_particle(particle, rules);
+            retire_particle(
+                &mut sim.substrate.call_follow_ups,
+                &mut sim.substrate.particle_systems,
+                particle,
+            );
+            sim.apply_call_follow_ups(rules, &mut crate::sim::world::FrameEffects::default());
         }
     }
     sim.substrate.particle_systems.return_walk(marked);
@@ -324,7 +322,7 @@ pub(super) fn tick_system_with(
         &sim.substrate.voxel_anims,
         &sim.interner,
         &sim.terrain_objects,
-        sim.resolved_terrain.as_ref(),
+        sim.map.resolved_terrain.as_ref(),
         sim.session.binary_frame(),
         rules,
         owner,
@@ -373,7 +371,7 @@ pub(super) fn tick_system_with(
         &mut sim.substrate,
         &mut sim.scenario_rng,
         &mut sim.native_unique_ids,
-        sim.resolved_terrain.as_ref(),
+        sim.map.resolved_terrain.as_ref(),
         &mut sim.alpha_shapes,
         rules,
         system,
@@ -606,6 +604,7 @@ fn damage_cell(
     };
     let cell = (rx, ry);
     let deck = sim
+        .map
         .resolved_terrain
         .as_ref()
         .and_then(|terrain| terrain.cell(rx, ry))
@@ -624,7 +623,7 @@ fn damage_cell(
     let mut current =
         cell_objects(&sim.substrate.occupancy, &sim.terrain_objects, cell, layer).next();
     while let Some(member) = current {
-        let terrain = sim.resolved_terrain.as_ref();
+        let terrain = sim.map.resolved_terrain.as_ref();
         let receiver = match member {
             CellObjectMember::Entity(id) => sim.substrate.entities.get(id).map(|entity| {
                 let location = crate::sim::movement::ground_pose::object_location(entity, terrain);

@@ -130,29 +130,29 @@ pub(super) fn restored_retail(
         &mut restored.session,
         &mut restored.main_rng,
         &mut restored.mapgen_rng,
-        &mut restored.resolved_terrain,
-        &mut restored.shared_cell_dummy,
+        &mut restored.map.resolved_terrain,
+        &mut restored.map.shared_cell_dummy,
         crate::sim::world::SnapshotProcessState::Live(live),
     );
     restored.bind_shared_cell_dummy(crate::map::resolved_terrain::SharedCellDummy::fresh());
     reconstruct_cellclass_dummy_for_map_resize(
         &mut restored.substrate.raw_cell_occupation,
         &mut restored.substrate.base_reservations,
-        restored.resolved_terrain.as_ref(),
-        &restored.shared_cell_dummy,
+        restored.map.resolved_terrain.as_ref(),
+        &restored.map.shared_cell_dummy,
         &mut restored.trigger_runtime,
     );
     restored.restore_after_snapshot_load().unwrap();
     rebuild_caches_after_load(
         &mut restored.interner,
         &restored.terrain_objects,
-        &mut restored.resolved_terrain,
-        &restored.shared_cell_dummy,
+        &mut restored.map.resolved_terrain,
+        &restored.map.shared_cell_dummy,
         &mut restored.bridge_explosions,
         &mut restored.metallic_debris,
         &mut restored.terrain_speed_config,
         pristine.clone(),
-        *live.terrain_speed_config,
+        live.terrain_speed_config,
         &resources.rules,
     );
     restored
@@ -286,6 +286,7 @@ pub fn visit_starting_mtnk_concrete_attack(
     let center = |scene: &HeadlessScenario| {
         scene
             .sim()
+            .map
             .overlay_grid
             .as_ref()
             .unwrap()
@@ -326,6 +327,9 @@ pub fn visit_starting_mtnk_concrete_attack(
             .advance_frame(&due, 22, TickLane::Ordinary, &mut FrameEffects::default())
             .unwrap();
         assert!(output.tick.frame_committed);
+        // The client takes each frame's radar-terrain batch; take it here
+        // too, so a mark belongs to this frame and not to an earlier reveal.
+        let radar = scene.runtime.take_radar_terrain_dirty();
         let fired = output
             .fire_events
             .iter()
@@ -346,7 +350,7 @@ pub fn visit_starting_mtnk_concrete_attack(
             );
             assert_eq!(next, Some(stages[phase]));
             for (x, data) in [(86, 0), (87, 1), (88, 2)] {
-                let live = scene.sim().overlay_grid.as_ref().unwrap().cell(x, 54);
+                let live = scene.sim().map.overlay_grid.as_ref().unwrap().cell(x, 54);
                 assert_eq!(
                     (live.overlay_id, live.overlay_data),
                     (Some(stages[phase]), data)
@@ -354,8 +358,14 @@ pub fn visit_starting_mtnk_concrete_attack(
                 // Ordinary bridge publication writes the identity
                 // synchronously and deliberately bypasses the generic
                 // placement dirty/upsert channel. The retained index remains
-                // an anchor whose bridge identity resolves live.
-                assert!(scene.sim().dirty_cells.radar().contains(&(x, 54)));
+                // an anchor whose bridge identity resolves live. Ordinary
+                // damage marks the radar only when the bridge collapses
+                // (`bridge_state::ordinary_damage`).
+                assert_eq!(
+                    radar.contains(&(x, 54)),
+                    phase == stages.len() - 1,
+                    "the radar repaints a bridge cell at its collapse only"
+                );
                 assert!(
                     !output.overlay_removals.contains(&(x, 54)),
                     "collapsed232 is retained empty art"
@@ -471,11 +481,10 @@ fn damage_bridge(
         impact_z_leptons: z,
         is_ion_cannon: false,
     };
-    super::bridge_orchestrator::apply_bridge_damage_events_with_overlay_registry(
+    super::bridge_orchestrator::apply_bridge_damage_events(
         &mut runtime.simulation,
         &runtime.resources.rules,
         &[event],
-        &mut crate::sim::world::FrameEffects::default(),
     )
 }
 
@@ -533,6 +542,7 @@ pub fn visit_retail_high_bridge_stages(
     let facts = |scene: &HeadlessScenario, point: (u16, u16)| {
         scene
             .sim()
+            .map
             .resolved_terrain
             .as_ref()
             .unwrap()
@@ -543,6 +553,7 @@ pub fn visit_retail_high_bridge_stages(
     let live = |scene: &HeadlessScenario, point: (u16, u16)| {
         *scene
             .sim()
+            .map
             .overlay_grid
             .as_ref()
             .unwrap()
@@ -775,7 +786,7 @@ fn repair_ordinary_bridge(
         &runtime.simulation.local_commands,
         &runtime.simulation.dispatch_reserved_slots,
         &mut runtime.simulation.frame_command_admissions,
-        *runtime.simulation.replaying_recorded_commands,
+        runtime.simulation.replaying_recorded_commands,
         orders,
     );
     let mut consumed = false;
@@ -829,6 +840,7 @@ fn assert_repaired_ground_row(
     for x in width {
         let c = scene
             .sim()
+            .map
             .resolved_terrain
             .as_ref()
             .unwrap()
@@ -837,6 +849,7 @@ fn assert_repaired_ground_row(
         assert!(
             scene
                 .sim()
+                .map
                 .overlay_grid
                 .as_ref()
                 .unwrap()
@@ -864,10 +877,10 @@ pub(super) fn assert_navigation_fields_equal(actual: &Value, expected: &Value, p
 
 pub(super) fn rebuilt_graphs(sim: &Simulation) -> Value {
     crate::sim::world::bridge_test_evidence::navigation_snapshot(
-        sim.zone_grid.as_ref(),
-        sim.resolved_terrain.as_ref(),
-        sim.bridge_state.as_ref(),
-        sim.overlay_grid.as_ref(),
+        sim.map.zone_grid.as_ref(),
+        sim.map.resolved_terrain.as_ref(),
+        sim.map.bridge_state.as_ref(),
+        sim.map.overlay_grid.as_ref(),
         sim.session.binary_frame(),
         sim.session.tick(),
         "restored",
@@ -881,10 +894,10 @@ pub(super) fn navigation_authority(
     points: impl IntoIterator<Item = (u16, u16)>,
 ) -> Value {
     let mut result = crate::sim::world::bridge_test_evidence::navigation_snapshot(
-        sim.zone_grid.as_ref(),
-        sim.resolved_terrain.as_ref(),
-        sim.bridge_state.as_ref(),
-        sim.overlay_grid.as_ref(),
+        sim.map.zone_grid.as_ref(),
+        sim.map.resolved_terrain.as_ref(),
+        sim.map.bridge_state.as_ref(),
+        sim.map.overlay_grid.as_ref(),
         sim.session.binary_frame(),
         sim.session.tick(),
         "saved",

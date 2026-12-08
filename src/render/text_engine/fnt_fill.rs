@@ -131,7 +131,7 @@ const VIETNAMESE_BASELINE: i32 = 13;
 
 /// GAME.FNT-style glyphs for the characters `fnt` lacks: `fnt.bitmap_rows`
 /// tall like its own, with the baseline above row `baseline_row`.
-pub(crate) fn glyphs(fnt: &FntFile, baseline_row: u32) -> Vec<(u16, FntGlyph)> {
+pub fn glyphs(fnt: &FntFile, baseline_row: u32) -> Vec<(u16, FntGlyph)> {
     let rows = fnt.bitmap_rows as usize;
     let mut glyphs: Vec<(u16, FntGlyph)> = LOOKALIKES
         .iter()
@@ -325,6 +325,7 @@ mod tests {
     /// shipped languages in scripts it draws (all but Arabic and Thai) is
     /// its own or a fill-in.
     #[test]
+    #[ignore = "slow; CI runs it"]
     fn retail_game_fnt_gaps_fill_in_its_style() {
         let Some((_, assets)) = crate::rules::retail_ini_fixture::retail_assets() else {
             return;

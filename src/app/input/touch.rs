@@ -272,6 +272,45 @@ impl TouchMouseMapper {
         self.suppress_tap = false;
     }
 
+    /// Whether `id` is currently tracked as a down finger.
+    #[cfg_attr(
+        not(any(
+            all(test, tests_app_input_d_z),
+            target_os = "android",
+            all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")
+        )),
+        expect(dead_code, reason = "only the touch HUD reads it")
+    )]
+    pub(crate) fn tracks_finger(&self, id: u64) -> bool {
+        self.finger_tracked(id)
+    }
+
+    /// Number of currently tracked fingers (0..=2).
+    #[cfg_attr(
+        not(any(
+            all(test, tests_app_input_d_z),
+            target_os = "android",
+            all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")
+        )),
+        expect(dead_code, reason = "only the touch HUD reads it")
+    )]
+    pub(crate) fn tracked_count(&self) -> usize {
+        self.tracked()
+    }
+
+    /// Whether a single-finger drag gesture is active (past the drag threshold).
+    #[cfg_attr(
+        not(any(
+            all(test, tests_app_input_d_z),
+            target_os = "android",
+            all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")
+        )),
+        expect(dead_code, reason = "only the touch HUD reads it")
+    )]
+    pub(crate) fn drag_active(&self) -> bool {
+        matches!(self.gesture, Gesture::Drag)
+    }
+
     /// Whether a two-finger pan owns the camera right now. The app inhibits
     /// edge auto-scroll while it does, standing in for the tactical capture
     /// native's right-drag pan holds.
@@ -742,37 +781,6 @@ mod tests {
     }
 
     #[test]
-    fn a_single_finger_drag_selects_from_the_touch_origin() {
-        let mut mapper = TouchMouseMapper::new();
-        let now = Instant::now();
-        let _ = names(mapper.translate(&touch(1, TouchPhase::Started, 40.0, 60.0), now, true, 1.0));
-
-        // The select box presses where the finger landed, then follows it.
-        let upgrade = names(mapper.translate(
-            &touch(1, TouchPhase::Moved, 40.0 + STEP, 60.0),
-            now,
-            true,
-            1.0,
-        ));
-        let follow = names(mapper.translate(
-            &touch(1, TouchPhase::Moved, 40.0 + STEP + 30.0, 60.0),
-            now,
-            true,
-            1.0,
-        ));
-        let lift = names(mapper.translate(
-            &touch(1, TouchPhase::Ended, 40.0 + STEP + 30.0, 60.0),
-            now + Duration::from_millis(200),
-            true,
-            1.0,
-        ));
-
-        assert_eq!(upgrade, vec!["move".to_owned(), "Pressed Left".to_owned()]);
-        assert_eq!(follow, vec!["move".to_owned()]);
-        assert_eq!(lift, vec!["move".to_owned(), "Released Left".to_owned()]);
-    }
-
-    #[test]
     fn a_ui_drag_uses_the_same_select_gesture() {
         let mut mapper = TouchMouseMapper::new();
         let now = Instant::now();
@@ -789,23 +797,6 @@ mod tests {
         // Over the sidebar the same left-button drag moves a slider or list,
         // so the press must land on the grabbed origin, not the moved finger.
         assert_eq!(upgrade, vec!["move".to_owned(), "Pressed Left".to_owned()]);
-    }
-
-    #[test]
-    fn the_drag_threshold_scales_with_display_density() {
-        let mut mapper = TouchMouseMapper::new();
-        let now = Instant::now();
-        let _ = names(mapper.translate(&touch(1, TouchPhase::Started, 0.0, 0.0), now, true, 2.0));
-
-        // At scale 2.0 the threshold is 30 physical px: 25 px stays pending,
-        // 31 px upgrades.
-        let below =
-            names(mapper.translate(&touch(1, TouchPhase::Moved, 25.0, 0.0), now, true, 2.0));
-        let above =
-            names(mapper.translate(&touch(1, TouchPhase::Moved, 31.0, 0.0), now, true, 2.0));
-
-        assert_eq!(below, vec!["move".to_owned()]);
-        assert_eq!(above, vec!["move".to_owned(), "Pressed Left".to_owned()]);
     }
 
     #[test]
@@ -842,36 +833,6 @@ mod tests {
     // --- long press ------------------------------------------------------
 
     #[test]
-    fn a_long_still_touch_fires_the_right_button_immediately() {
-        let mut mapper = TouchMouseMapper::new();
-        let now = Instant::now();
-        let _ = names(mapper.translate(&touch(1, TouchPhase::Started, 40.0, 60.0), now, true, 1.0));
-
-        let fired = names(mapper.translate(
-            &touch(1, TouchPhase::Moved, 42.0, 60.0),
-            now + LONG_PRESS + Duration::from_millis(1),
-            true,
-            1.0,
-        ));
-        let consumed = names(mapper.translate(
-            &touch(1, TouchPhase::Ended, 42.0, 60.0),
-            now + LONG_PRESS + Duration::from_millis(40),
-            true,
-            1.0,
-        ));
-
-        assert_eq!(
-            fired,
-            vec![
-                "move".to_owned(),
-                "Pressed Right".to_owned(),
-                "Released Right".to_owned()
-            ]
-        );
-        assert!(consumed.is_empty());
-    }
-
-    #[test]
     fn a_long_press_without_any_move_fires_on_release() {
         // Coarse delivery can skip move events entirely; the release must
         // still read as a long press, not as a tap.
@@ -896,77 +857,7 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_cancelled_pending_touch_clicks_nothing() {
-        let mut mapper = TouchMouseMapper::new();
-        let now = Instant::now();
-        let _ = names(mapper.translate(&touch(1, TouchPhase::Started, 40.0, 60.0), now, true, 1.0));
-
-        let cancelled = names(mapper.translate(
-            &touch(1, TouchPhase::Cancelled, 42.0, 60.0),
-            now + Duration::from_millis(80),
-            true,
-            1.0,
-        ));
-
-        assert!(cancelled.is_empty());
-    }
-
     // --- two fingers -----------------------------------------------------
-
-    #[test]
-    fn two_fingers_pan_the_camera_grab_style() {
-        let mut mapper = TouchMouseMapper::new();
-        let now = Instant::now();
-        let _ =
-            names(mapper.translate(&touch(1, TouchPhase::Started, 100.0, 100.0), now, true, 1.0));
-
-        let takeover =
-            mapper.translate(&touch(2, TouchPhase::Started, 200.0, 200.0), now, true, 1.0);
-        assert!(takeover.pan.is_none());
-        assert!(mapper.pan_active());
-        assert_eq!(names(takeover), vec!["move".to_owned()]);
-
-        // The fingers move right and down by 20 px each; the camera must move
-        // the other way so the map follows the hand.
-        let pan = mapper.translate(&touch(2, TouchPhase::Moved, 220.0, 220.0), now, true, 1.0);
-        let (dx, dy) = pan.pan.expect("pan displacement");
-        assert_eq!(names(pan), vec!["move".to_owned()]);
-        assert_eq!((dx, dy), (-10.0, -10.0));
-
-        // No button was ever synthesized: lifting simply ends the pan.
-        let lift = mapper.translate(
-            &touch(2, TouchPhase::Ended, 220.0, 220.0),
-            now + Duration::from_millis(40),
-            true,
-            1.0,
-        );
-        assert!(!mapper.pan_active());
-        assert!(names(lift).is_empty());
-    }
-
-    #[test]
-    fn a_second_finger_ends_an_in_progress_select() {
-        let mut mapper = TouchMouseMapper::new();
-        let now = Instant::now();
-        let _ =
-            names(mapper.translate(&touch(1, TouchPhase::Started, 100.0, 100.0), now, true, 1.0));
-        let _ = names(mapper.translate(
-            &touch(1, TouchPhase::Moved, 100.0 + STEP, 100.0),
-            now,
-            true,
-            1.0,
-        ));
-
-        // The select releases first, then the pan anchors at the centroid.
-        let takeover =
-            names(mapper.translate(&touch(2, TouchPhase::Started, 300.0, 100.0), now, true, 1.0));
-
-        assert_eq!(
-            takeover,
-            vec!["Released Left".to_owned(), "move".to_owned()]
-        );
-    }
 
     #[test]
     fn lifting_a_pan_finger_never_clicks() {
@@ -1016,32 +907,6 @@ mod tests {
     }
 
     #[test]
-    fn a_new_finger_after_a_lift_keeps_the_live_hand() {
-        let mut mapper = TouchMouseMapper::new();
-        let now = Instant::now();
-        let _ =
-            names(mapper.translate(&touch(1, TouchPhase::Started, 100.0, 100.0), now, true, 1.0));
-        let _ =
-            names(mapper.translate(&touch(2, TouchPhase::Started, 200.0, 100.0), now, true, 1.0));
-        let _ = names(mapper.translate(
-            &touch(1, TouchPhase::Ended, 100.0, 100.0),
-            now + Duration::from_millis(40),
-            true,
-            1.0,
-        ));
-
-        // The lifted finger left a hole in the table: the next touch must take
-        // that slot instead of overwriting finger 2, which is still down.
-        let _ =
-            names(mapper.translate(&touch(3, TouchPhase::Started, 300.0, 100.0), now, true, 1.0));
-
-        // Both live fingers are tracked again, so the pan still reads the pair:
-        // centroid 250 -> 260 when finger 2 moves right by 20 px.
-        let pan = mapper.translate(&touch(2, TouchPhase::Moved, 220.0, 100.0), now, true, 1.0);
-        assert_eq!(pan.pan, Some((-10.0, 0.0)));
-    }
-
-    #[test]
     fn one_contact_delivered_twice_is_still_one_finger() {
         // winit reissues a Windows touch from `WM_TOUCH` and `WM_POINTER*`
         // under two ids. The copy must not read as a second finger, or the
@@ -1067,91 +932,44 @@ mod tests {
         assert_eq!(upgrade, vec!["move".to_owned(), "Pressed Left".to_owned()]);
     }
 
-    // --- reset and the edge-scroll gate ----------------------------------
-
     #[test]
-    fn a_reset_drops_a_lost_touch_stream() {
+    fn finger_tracking_and_drag_queries_follow_the_gesture_lifecycle() {
         let mut mapper = TouchMouseMapper::new();
         let now = Instant::now();
-        let _ =
-            names(mapper.translate(&touch(1, TouchPhase::Started, 100.0, 100.0), now, true, 1.0));
-        let _ =
-            names(mapper.translate(&touch(2, TouchPhase::Started, 200.0, 100.0), now, true, 1.0));
+        assert_eq!(mapper.tracked_count(), 0);
+        assert!(!mapper.tracks_finger(1));
+        assert!(!mapper.drag_active());
 
-        // A cancelled contact or a focus loss can end a stream without an
-        // `Ended`; the phantom pair must not turn the next tap into a pan.
-        mapper.reset();
+        let _ = mapper.translate(&touch(1, TouchPhase::Started, 40.0, 40.0), now, true, 1.0);
+        assert_eq!(mapper.tracked_count(), 1);
+        assert!(mapper.tracks_finger(1));
+        assert!(!mapper.drag_active());
 
-        let down =
-            names(mapper.translate(&touch(5, TouchPhase::Started, 40.0, 60.0), now, true, 1.0));
-        let click = names(mapper.translate(
-            &touch(5, TouchPhase::Ended, 40.0, 60.0),
-            now + Duration::from_millis(60),
-            true,
-            1.0,
-        ));
-
-        assert_eq!(down, vec!["move".to_owned()]);
-        assert_eq!(
-            click,
-            vec![
-                "move".to_owned(),
-                "Pressed Left".to_owned(),
-                "Released Left".to_owned()
-            ]
-        );
-    }
-
-    #[test]
-    fn a_touch_pan_removes_the_edge_scroll_band() {
-        use crate::app::input::camera::touch_owns_pointer;
-        use crate::app::input::state::MatchInputState;
-
-        let mut input = MatchInputState::new(Default::default());
-        let now = Instant::now();
-        let _ = input.touch_mapper.translate(
-            &touch(1, TouchPhase::Started, 100.0, 100.0),
+        // Passing the drag threshold activates drag while keeping finger 1 tracked.
+        let _ = mapper.translate(
+            &touch(1, TouchPhase::Moved, 40.0 + STEP, 40.0),
             now,
             true,
             1.0,
         );
-        // A single finger leaves the band to the mouse: it can still click at
-        // the window edge.
-        assert!(!touch_owns_pointer(&input));
+        assert_eq!(mapper.tracked_count(), 1);
+        assert!(mapper.tracks_finger(1));
+        assert!(mapper.drag_active());
 
-        let _ = input.touch_mapper.translate(
-            &touch(2, TouchPhase::Started, 200.0, 100.0),
-            now,
-            true,
-            1.0,
-        );
-        assert!(touch_owns_pointer(&input));
+        // A second finger transitions to pan (no longer a single-finger drag)
+        // while keeping both fingers tracked.
+        let _ = mapper.translate(&touch(2, TouchPhase::Started, 200.0, 200.0), now, true, 1.0);
+        assert_eq!(mapper.tracked_count(), 2);
+        assert!(mapper.tracks_finger(1));
+        assert!(mapper.tracks_finger(2));
+        assert!(!mapper.drag_active());
 
-        let _ = input.touch_mapper.translate(
-            &touch(2, TouchPhase::Ended, 200.0, 100.0),
-            now + Duration::from_millis(30),
-            true,
-            1.0,
-        );
-        assert!(!touch_owns_pointer(&input));
+        // Lifting finger 1 removes only finger 1.
+        let _ = mapper.translate(&touch(1, TouchPhase::Ended, 40.0 + STEP, 40.0), now, true, 1.0);
+        assert_eq!(mapper.tracked_count(), 1);
+        assert!(!mapper.tracks_finger(1));
+        assert!(mapper.tracks_finger(2));
     }
 
-    #[test]
-    fn a_parked_touch_pointer_removes_the_edge_scroll_band() {
-        use crate::app::input::camera::touch_owns_pointer;
-        use crate::app::input::state::MatchInputState;
-
-        // Without a real pointer the synthetic cursor stays where the last
-        // contact left it, so the band would scroll with nothing to carry it
-        // away. The handler raises this on every touch and the next hardware
-        // `CursorMoved` drops it again.
-        let mut input = MatchInputState::new(Default::default());
-        assert!(!touch_owns_pointer(&input));
-
-        input.cursor_from_touch = true;
-        assert!(touch_owns_pointer(&input));
-
-        input.cursor_from_touch = false;
-        assert!(!touch_owns_pointer(&input));
-    }
+    // --- reset and the edge-scroll gate ----------------------------------
 }

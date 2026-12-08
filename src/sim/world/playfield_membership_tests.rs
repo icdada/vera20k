@@ -45,7 +45,7 @@ fn rules(balloon: bool) -> Option<crate::rules::retail_ini_fixture::RetailBattle
 
 fn arena(rules: &RuleSet) -> Simulation {
     let mut sim = crate::sim::arena_fixture::rival_arena(rules, 0x4DA670);
-    *sim.playfield_bounds = Some(PLAYFIELD);
+    sim.playfield_bounds = Some(PLAYFIELD);
     sim.session.game_options_mut_for_test().short_game = false;
     sim.session
         .set_game_mode(crate::sim::scenario_session::ScenarioGameMode::from_legacy_nonzero(true));
@@ -63,7 +63,7 @@ fn inside(sim: &Simulation, actor: u64) -> bool {
         sim.playfield_bounds(),
         &sim.substrate.entities,
         actor,
-        sim.resolved_terrain.as_ref(),
+        sim.map.resolved_terrain.as_ref(),
     )
     .unwrap()
 }
@@ -181,11 +181,12 @@ fn reinforcement_scene(
 
 fn tick(sim: &mut Simulation, rules: &RuleSet, overlays: &OverlayTypeRegistry) {
     let commands = take_due_commands(&sim.session, &mut sim.pending_commands);
-    let grid = path_grid_snapshot(&sim.path_grid);
+    let grid = path_grid_snapshot(&sim.map.path_grid);
     sim.advance_tick(&commands, Some(rules), grid.as_deref(), Some(overlays), 33);
 }
 
 #[test]
+#[ignore = "slow; CI runs it"]
 fn authored_reinforcement_crosses_then_foot_ai_admits_before_the_next_process() {
     for balloon in [true, false] {
         let Some((mut sim, rules, overlays, team, actor)) = reinforcement_scene(balloon) else {

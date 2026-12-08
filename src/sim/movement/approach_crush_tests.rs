@@ -129,8 +129,8 @@ fn computer_crusher_heads_for_a_crushable_target_within_reach() {
             &sim.session,
             &sim.house_alliances,
             &sim.houses,
-            sim.resolved_terrain.as_ref(),
-            sim.overlay_grid.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
+            sim.map.overlay_grid.as_ref(),
             rhino,
             &rules,
         ) == Some(NavTargetRef::object(victim))
@@ -172,9 +172,8 @@ fn battle_fortress_heads_for_infantry_it_targets() {
         target(&mut sim, fortress, victim);
         sim.substrate
             .entities
-            .get_mut(fortress)
+            .passive_scan_mut_for_test(fortress)
             .unwrap()
-            .passive_scan
             .set_passively_acquired_target_for_test(passive);
         unit_approach_head(
             &sim.substrate.entities,
@@ -184,8 +183,8 @@ fn battle_fortress_heads_for_infantry_it_targets() {
             &sim.session,
             &sim.house_alliances,
             &sim.houses,
-            sim.resolved_terrain.as_ref(),
-            sim.overlay_grid.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
+            sim.map.overlay_grid.as_ref(),
             fortress,
             &rules,
         ) == Some(NavTargetRef::object(victim))
@@ -231,8 +230,8 @@ fn a_crush_charge_takes_the_per_cell_range_stop() {
             &sim.session,
             &sim.house_alliances,
             &sim.houses,
-            sim.resolved_terrain.as_ref(),
-            sim.overlay_grid.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
+            sim.map.overlay_grid.as_ref(),
             rhino,
             &rules
         ),

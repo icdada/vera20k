@@ -31,6 +31,7 @@ pub(super) fn controls(
             column(CATEGORY_BUTTONS[0], Link(Category::Enhancements));
             column(CATEGORY_BUTTONS[1], Link(Category::Experimental));
             column(CATEGORY_BUTTONS[2], Link(Category::Extensions));
+            column(CATEGORY_BUTTONS[3], Link(Category::General));
             if HAS_MODS {
                 let rail = panel.right_panel;
                 let rect =
@@ -39,10 +40,18 @@ pub(super) fn controls(
             }
             controls.push((Control::Button(Exit(Back)), back));
         }
-        Category::Enhancements | Category::Experimental | Category::Extensions => {
+        Category::Enhancements
+        | Category::Experimental
+        | Category::Extensions
+        | Category::General => {
             controls.push((Control::Button(Link(Category::LauncherMain)), back));
         }
         _ => return None,
+    }
+    if category == Category::General {
+        let end = page_rows(&mut controls, &category.settings(), FIRST_ROW, &px);
+        controls.extend(page_button(category, end, px));
+        return Some(controls);
     }
     let mut row = |control, rect| controls.push((control, px(rect)));
     if let (Category::LauncherMain, Some(columns)) = (category, wide) {
@@ -131,6 +140,7 @@ pub(super) fn controls(
                 check(&mut row, left, x, y);
                 check(&mut row, right_id, right, y);
             }
+            check(&mut row, Check::ScrollWheelQueue, x, 252 + 5 * 24);
         }
         Category::Experimental => {
             // Enhancements' heading place, with its rows 28 pixels under it.
@@ -170,31 +180,61 @@ pub(super) fn controls(
                     RectPx::new(right, top + 105, 140, 24),
                 );
             }
+            // The experimental features, under their master switch.
+            heading(&mut row, "VERA:ExperimentalFeaturesHeading", 224);
+            check_with_width(&mut row, Check::ExperimentalMaster, x, 250, 420);
+            check_with_width(&mut row, Check::SidebarSixTabs, x, 276, 420);
         }
         Category::Extensions => {
-            heading(&mut row, "VERA:ExtensionsAresHeading", 42);
+            let upper = 50;
+            let lower = 204;
+            // NPatch's three-row dropdown ends below `lower`'s label; the next
+            // combo in the column starts under it.
+            let under_npatch = lower + 126;
+            for (heading, id, column, y) in [
+                ("VERA:ExtensionsAresHeading", Combo::Ares, x, upper),
+                ("VERA:KratosSetting", Combo::Kratos, right, upper),
+                ("VERA:NPatchSetting", Combo::Npatch, x, lower),
+                ("VERA:PhobosSetting", Combo::Phobos, x, under_npatch),
+            ] {
+                row(
+                    Control::Label(PageLabel::Localized(heading)),
+                    RectPx::new(column, y, OPTIONS_COMBO_W, 17),
+                );
+                row(
+                    Control::Setting(Setting::List(id)),
+                    RectPx::new(column, y + 28, OPTIONS_COMBO_W, COMBO_FACE_H),
+                );
+            }
             row(
-                Control::Setting(Setting::List(Combo::Ares)),
-                RectPx::new(x, 86, OPTIONS_COMBO_W, COMBO_FACE_H),
+                Control::Label(PageLabel::Localized("VERA:ExtensionsVeraHeading")),
+                RectPx::new(right, lower, OPTIONS_COMBO_W, 17),
             );
-            combo(&mut row, Combo::Kratos, right, 86);
-            combo(&mut row, Combo::Npatch, right, 132);
-            // VERA's HD art switch (`render::hd_switch`).
-            combo(&mut row, Combo::HdLook, right, 193);
-            heading(&mut row, "VERA:ExtensionsVeraHeading", 182);
-            for (i, id) in [
+            let vera_checks = [
                 Check::CommanderFeedback,
                 Check::CustomEndGameBanner,
                 Check::CustomEndGameScore,
                 Check::CustomEndGameMovie,
+                Check::OriginalAi,
                 #[cfg(target_os = "android")]
                 Check::TouchControls,
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                check(&mut row, id, x, 209 + i as i32 * 24);
+            ];
+            for (i, id) in vera_checks.into_iter().enumerate() {
+                check_with_width(
+                    &mut row,
+                    id,
+                    right - 7,
+                    lower + 28 + i as i32 * 24,
+                    OPTIONS_COMBO_W,
+                );
             }
+            // VERA's HD art switch (`render::hd_switch`).
+            combo(
+                &mut row,
+                Combo::HdLook,
+                right,
+                lower + 34 + vera_checks.len() as i32 * 24,
+            );
         }
         _ => unreachable!(),
     }
@@ -283,12 +323,7 @@ impl WideColumns {
 }
 
 /// `category`'s heading over a column at `x`; where its first row starts.
-fn wide_heading(
-    row: &mut impl FnMut(Control, RectPx),
-    category: Category,
-    x: i32,
-    y: i32,
-) -> i32 {
+fn wide_heading(row: &mut impl FnMut(Control, RectPx), category: Category, x: i32, y: i32) -> i32 {
     row(
         Control::Label(PageLabel::Section(category)),
         RectPx::new(x, y, WIDE_COLUMN_W, 17),

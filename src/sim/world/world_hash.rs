@@ -136,7 +136,12 @@ impl Simulation {
                 digest(|h| {
                     let entities: Vec<_> = self.substrate.entities.values().collect();
                     Self::hash_entities(
-                        &entity_digests(&self.substrate.entities, &self.session, &entities),
+                        &entity_digests(
+                            &self.substrate.entities,
+                            &self.bombs,
+                            &self.session,
+                            &entities,
+                        ),
                         h,
                     )
                 }),
@@ -161,7 +166,7 @@ impl Simulation {
             (
                 "navigation_history",
                 digest(|h| {
-                    if let Some(zones) = &*self.zone_grid {
+                    if let Some(zones) = &self.map.zone_grid {
                         zones.fold_navigation_history(h);
                     }
                 }),
@@ -226,7 +231,7 @@ impl Simulation {
                     hash_playfield_authority(
                         self.playfield_bounds(),
                         self.playfield_size_height(),
-                        *self.playfield_revision,
+                        self.playfield_revision,
                         h,
                     )
                 }),
@@ -245,23 +250,23 @@ impl Simulation {
             (
                 "bridges",
                 digest(|h| {
-                    hash_bridge_state(&self.bridge_state, h);
-                    self.pending_bridge_collapses.hash_state(h);
-                    self.real_cell_bridge_flags_0x1180.hash(h);
+                    hash_bridge_state(&self.map.bridge_state, h);
+                    self.map.pending_bridge_collapses.hash_state(h);
+                    self.map.real_cell_bridge_flags_0x1180.hash(h);
                 }),
             ),
             (
                 "terrain_cells",
                 digest(|h| {
-                    self.dynamic_terrain_cells.hash_simulation(h);
-                    hash_ice_cracks(&self.ice_cracks, h);
-                    hash_terrain_dent(&self.terrain_dent, h);
+                    self.map.dynamic_terrain_cells.hash_simulation(h);
+                    hash_ice_cracks(&self.map.ice_cracks, h);
+                    hash_terrain_dent(&self.map.terrain_dent, h);
                 }),
             ),
             (
                 "burrowing",
                 digest(|h| {
-                    if let Some(terrain) = &*self.resolved_terrain {
+                    if let Some(terrain) = &self.map.resolved_terrain {
                         terrain.hash_burrowing_permissions(h);
                     }
                 }),
@@ -269,9 +274,9 @@ impl Simulation {
             (
                 "map_objects",
                 digest(|h| {
-                    hash_overlay_grid(&self.overlay_grid, h);
-                    hash_crate_authority(&self.crate_authority, h);
-                    hash_smudge_grid(&self.smudge_grid, h);
+                    hash_overlay_grid(&self.map.overlay_grid, h);
+                    hash_crate_authority(&self.map.crate_authority, h);
+                    hash_smudge_grid(&self.map.smudge_grid, h);
                     hash_radiation(&self.radiation, h);
                 }),
             ),
@@ -306,13 +311,13 @@ impl Simulation {
                 "shared_cell_dummy",
                 digest(|h| {
                     let entities: Vec<_> = self.substrate.entities.values().collect();
-                    let retained = cells_anchor_dummy(self.resolved_terrain.as_ref())
-                        || entities_target_dummy(self.resolved_terrain.as_ref(), &entities);
+                    let retained = cells_anchor_dummy(self.map.resolved_terrain.as_ref())
+                        || entities_target_dummy(self.map.resolved_terrain.as_ref(), &entities);
                     hash_shared_cell_dummy(
                         &self.projectiles,
                         &self.team_script_vm,
-                        self.resolved_terrain.as_ref(),
-                        &self.shared_cell_dummy,
+                        self.map.resolved_terrain.as_ref(),
+                        &self.map.shared_cell_dummy,
                         retained,
                         h,
                     );
@@ -359,36 +364,61 @@ impl Simulation {
     fn fold_state(&self, hasher: &mut impl Hasher) {
         let mut fog_digests = Vec::new();
         parallel::alongside(
-            || fog_digests = self.fog_digests(),
-            || self.fold_before_fog(hasher),
+            || {
+                #[cfg(feature = "unit-ai-split")]
+                let _g = crate::sim::world::hash_profile::Guard::new(
+                    crate::sim::world::hash_profile::FOG_DIGESTS,
+                );
+                fog_digests = self.fog_digests();
+            },
+            || {
+                #[cfg(feature = "unit-ai-split")]
+                let _g = crate::sim::world::hash_profile::Guard::new(
+                    crate::sim::world::hash_profile::BEFORE_FOG,
+                );
+                self.fold_before_fog(hasher)
+            },
         );
         let entities: Vec<_> = self.substrate.entities.values().collect();
         let mut entity_digests = Vec::new();
         let mut cells_or_entities_retain_dummy = false;
         parallel::alongside(
             || {
-                entity_digests =
-                    self::entity_digests(&self.substrate.entities, &self.session, &entities);
-                cells_or_entities_retain_dummy = cells_anchor_dummy(self.resolved_terrain.as_ref())
-                    || entities_target_dummy(self.resolved_terrain.as_ref(), &entities);
+                #[cfg(feature = "unit-ai-split")]
+                let _g = crate::sim::world::hash_profile::Guard::new(
+                    crate::sim::world::hash_profile::ENTITY_DIGESTS,
+                );
+                entity_digests = self::entity_digests(
+                    &self.substrate.entities,
+                    &self.bombs,
+                    &self.session,
+                    &entities,
+                );
+                cells_or_entities_retain_dummy =
+                    cells_anchor_dummy(self.map.resolved_terrain.as_ref())
+                        || entities_target_dummy(self.map.resolved_terrain.as_ref(), &entities);
             },
             || {
+                #[cfg(feature = "unit-ai-split")]
+                let _g = crate::sim::world::hash_profile::Guard::new(
+                    crate::sim::world::hash_profile::FOG_THROUGH_PROJECTILES,
+                );
                 fold_fog_through_projectiles(
                     &self.interner,
                     &self.fog,
                     &self.house_alliances,
                     &self.projectiles,
-                    &self.zone_grid,
-                    &self.resolved_terrain,
-                    &self.real_cell_bridge_flags_0x1180,
-                    &self.dynamic_terrain_cells,
-                    &self.ice_cracks,
-                    &self.terrain_dent,
-                    &self.bridge_state,
-                    &self.pending_bridge_collapses,
-                    &self.overlay_grid,
-                    &self.crate_authority,
-                    &self.smudge_grid,
+                    &self.map.zone_grid,
+                    &self.map.resolved_terrain,
+                    &self.map.real_cell_bridge_flags_0x1180,
+                    &self.map.dynamic_terrain_cells,
+                    &self.map.ice_cracks,
+                    &self.map.terrain_dent,
+                    &self.map.bridge_state,
+                    &self.map.pending_bridge_collapses,
+                    &self.map.overlay_grid,
+                    &self.map.crate_authority,
+                    &self.map.smudge_grid,
                     &self.radiation,
                     &self.kamikaze,
                     &fog_digests,
@@ -399,8 +429,8 @@ impl Simulation {
         hash_shared_cell_dummy(
             &self.projectiles,
             &self.team_script_vm,
-            self.resolved_terrain.as_ref(),
-            &self.shared_cell_dummy,
+            self.map.resolved_terrain.as_ref(),
+            &self.map.shared_cell_dummy,
             cells_or_entities_retain_dummy,
             hasher,
         );
@@ -489,10 +519,14 @@ impl Simulation {
         }
         self.team_script_vm
             .hash_state(self.session.binary_frame() as i32, hasher);
+        if !self.auto_death_objects.is_empty() {
+            b"phobos-auto-death-objects-v1".hash(hasher);
+            self.auto_death_objects.ids().hash(hasher);
+        }
         hash_playfield_authority(
             self.playfield_bounds(),
             self.playfield_size_height(),
-            *self.playfield_revision,
+            self.playfield_revision,
             hasher,
         );
 
@@ -514,7 +548,7 @@ impl Simulation {
         }
         self.load_objects.hash_state(hasher);
         // Path searches waiting for the next frame's batch.
-        if let Some(batch) = &*self.path_batch {
+        if let Some(batch) = &self.path_batch {
             b"path-batch-v2".hash(hasher);
             batch.hash(hasher);
         }
@@ -525,7 +559,7 @@ impl Simulation {
             b"scan-batch-v1".hash(hasher);
         }
         // Whether turns draw from their own streams (`turn_streams`).
-        if *self.turn_streams {
+        if self.turn_streams {
             b"turn-streams-v1".hash(hasher);
         }
 
@@ -890,9 +924,16 @@ fn hash_projectiles(
             b"bullet-firer-scheme-v1".hash(hasher);
             house.index().hash(hasher);
         }
-        #[cfg(feature = "phobos")]
         if let Some(house) = projectile.phobos_firer_house() {
             b"phobos-bullet-firer-house-v1".hash(hasher);
+            house.index().hash(hasher);
+        }
+        // A simulated detonation's retained source house still decides a
+        // radiation site's `RadHasOwner` attribution after the source entity
+        // is gone, so it is future-relevant state even when no live projectile
+        // carries it.
+        if let Some(house) = projectile.payload().source_house() {
+            b"phobos-bullet-source-house-v1".hash(hasher);
             house.index().hash(hasher);
         }
         if let Some(sw_type) = projectile.ares_nuke_sw() {
@@ -1051,6 +1092,26 @@ fn hash_houses(session: &ScenarioSession, houses: &Houses, hasher: &mut impl Has
             house.player_control().hash(hasher);
         }
         (house.difficulty() as i32).hash(hasher);
+        // VERA AI (docs/en/vera-ai.md): tagged only off Original AI, so a world
+        // without it hashes as before.
+        if house.ai_profile() != crate::rules::vera_ai::AiProfile::Original {
+            b"house-vera-ai-v1".hash(hasher);
+        }
+        // Include the controller from launch, so a pre-commander replay
+        // with Brutal VERA seats is caught by the startup hash check.
+        if let Some(commander) = house.vera_commander() {
+            b"house-vera-commander-v1".hash(hasher);
+            if house.commander_uses_player_rules(session.rule_policy()) {
+                b"vera-commander-player-rules-v1".hash(hasher);
+            }
+            commander.hash(hasher);
+        }
+        // A sim-bench handicap (docs/en/vera-ai.md): no game a player starts
+        // sets one.
+        if house.bench_handicap() != crate::sim::house_state::BenchHandicap::default() {
+            b"house-bench-handicap-v1".hash(hasher);
+            house.bench_handicap().hash(hasher);
+        }
         house.rof_bias().bits().hash(hasher);
         house.is_defeated().hash(hasher);
         if house.is_to_die() {
@@ -1093,6 +1154,11 @@ fn hash_houses(session: &ScenarioSession, houses: &Houses, hasher: &mut impl Has
             score.hash(hasher);
         }
         house.enemy_house().hash(hasher);
+        if let Some(mode) = house.force_only_target_house_enemy_mode() {
+            b"house-phobos-force-only-target-enemy-v1".hash(hasher);
+            mode.hash(hasher);
+            house.force_only_target_house_enemy().hash(hasher);
+        }
         house.hash_scouted_houses(hasher);
 
         if let Some((rx, ry)) = house.base_center() {
@@ -1387,6 +1453,10 @@ fn hash_radiation(radiation: &RadiationState, hasher: &mut impl Hasher) {
         ry.hash(hasher);
         level.to_bits().hash(hasher);
     }
+    // `iter_cells` is the rendered/damage total; the site attribution and the
+    // allocator's retired-ID position are separate future state.
+    radiation.hash_site_cells(hasher);
+    radiation.next_site_id().hash(hasher);
     for site in radiation.sites_in_update_order() {
         site.hash_into(hasher);
     }
@@ -1466,6 +1536,7 @@ fn hash_super_weapons(
 /// spread over threads in large worlds.
 fn entity_digests(
     entity_store: &EntityStore,
+    bombs: &crate::sim::bomb::BombList,
     session: &ScenarioSession,
     entities: &[&GameEntity],
 ) -> Vec<u64> {
@@ -1476,18 +1547,37 @@ fn entity_digests(
     // one up instead.
     let store = entity_store;
     let mut owed = store.owed_in_value_order();
+    let mut hot_rows = if owed.len() == entities.len() {
+        store.hot_in_value_order()
+    } else {
+        Vec::new()
+    };
     if owed.len() != entities.len() {
         owed = entities
             .iter()
             .map(|entity| store.owed_visits(entity.stable_id()))
             .collect();
+        hot_rows = entities
+            .iter()
+            .map(|entity| {
+                store
+                    .hot_of(entity.stable_id())
+                    .expect("hashed entity is stored")
+            })
+            .collect();
     }
-    let entities: Vec<(&GameEntity, u32)> = entities.iter().copied().zip(owed).collect();
+    let entities: Vec<(&GameEntity, crate::sim::entity_store::HotRow, u32)> = entities
+        .iter()
+        .copied()
+        .zip(hot_rows)
+        .zip(owed)
+        .map(|((entity, hot), owed)| (entity, hot, owed))
+        .collect();
     digests(
         &entities,
         entities.len() >= 4096,
-        |&(entity, owed), hasher| {
-            hash_entity_owed(entity, frame, owed, hasher);
+        |&(entity, hot, owed), hasher| {
+            hash_entity_owed(entity, hot, bombs, frame, owed, hasher);
             if network {
                 entity.seldom.discovery.hash_network(hasher);
             }

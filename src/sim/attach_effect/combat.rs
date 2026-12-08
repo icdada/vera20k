@@ -282,7 +282,10 @@ pub(crate) fn apply_unkillable_clamp(
         .get_mut(target_id)
         .expect("the gated target still exists");
     target.health.set(1);
-    target.estimated_health.reset(1);
+    entities
+        .estimated_health_mut(target_id)
+        .expect("the gated target still exists")
+        .reset(1);
     true
 }
 
@@ -627,7 +630,7 @@ impl Simulation {
         overlay_registry: Option<&crate::rules::overlay_types::OverlayTypeRegistry>,
         effects: &mut crate::sim::world::FrameEffects<'_>,
     ) {
-        if damage <= 0 || *self.reflected_warhead == Some(warhead_ref) {
+        if damage <= 0 || self.reflected_warhead == Some(warhead_ref) {
             return;
         }
         let Some(warhead) = self.interner.warhead_type(warhead_ref, rules) else {
@@ -793,7 +796,7 @@ impl Simulation {
                 if let Some((detonation, _)) = attach_effect_warhead_detonation(
                     &self.substrate.entities,
                     &mut self.interner,
-                    self.resolved_terrain.as_ref(),
+                    self.map.resolved_terrain.as_ref(),
                     warhead_name,
                     reflected,
                     attacker_id,
@@ -839,7 +842,7 @@ impl Simulation {
             {
                 instance.reflect_damage_timer.start(frame, delay);
             }
-            *self.reflected_warhead = previous;
+            self.reflected_warhead = previous;
         }
     }
 
@@ -890,7 +893,7 @@ impl Simulation {
                 attach_effect_weapon_detonation(
                     &self.substrate.entities,
                     &mut self.interner,
-                    self.resolved_terrain.as_ref(),
+                    self.map.resolved_terrain.as_ref(),
                     shot,
                     attacker_id,
                     rules,
@@ -953,7 +956,7 @@ impl Simulation {
                 attach_effect_weapon_detonation(
                     &self.substrate.entities,
                     &mut self.interner,
-                    self.resolved_terrain.as_ref(),
+                    self.map.resolved_terrain.as_ref(),
                     shot,
                     dead_id,
                     rules,
@@ -1187,10 +1190,10 @@ impl Simulation {
                 &mut self.projectiles,
                 &mut self.waves,
                 &mut self.expiry_listeners,
-                &mut self.resolved_terrain,
-                &self.shared_cell_dummy,
-                &mut self.overlay_grid,
-                &mut self.smudge_grid,
+                &mut self.map.resolved_terrain,
+                &self.map.shared_cell_dummy,
+                &mut self.map.overlay_grid,
+                &mut self.map.smudge_grid,
                 &mut self.dirty_cells,
                 &self.power_states,
                 &mut self.alpha_shapes,
@@ -1226,10 +1229,10 @@ impl Simulation {
                 &mut self.projectiles,
                 &mut self.waves,
                 &mut self.expiry_listeners,
-                &mut self.resolved_terrain,
-                &self.shared_cell_dummy,
-                &mut self.overlay_grid,
-                &mut self.smudge_grid,
+                &mut self.map.resolved_terrain,
+                &self.map.shared_cell_dummy,
+                &mut self.map.overlay_grid,
+                &mut self.map.smudge_grid,
                 &mut self.dirty_cells,
                 &self.power_states,
                 &mut self.alpha_shapes,
@@ -1253,7 +1256,7 @@ impl Simulation {
                 attach_effect_weapon_detonation(
                     &self.substrate.entities,
                     &mut self.interner,
-                    self.resolved_terrain.as_ref(),
+                    self.map.resolved_terrain.as_ref(),
                     shot,
                     target_id,
                     rules,

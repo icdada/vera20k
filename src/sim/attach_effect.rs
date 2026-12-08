@@ -34,8 +34,6 @@ pub(crate) use combat::attach_effect_armor_multiplier;
 pub(crate) use combat::weapon_attach_effects_allow;
 #[cfg(feature = "phobos")]
 pub(crate) use stats::PhobosStatMultipliers;
-#[cfg(all(test, tests_sim_a_b, feature = "phobos"))]
-pub(crate) use update::DiscardFacts;
 #[cfg(feature = "phobos")]
 pub(crate) use update::phobos_attach_effects_on_owner_change;
 #[cfg(feature = "phobos")]
@@ -268,11 +266,6 @@ impl AttachEffectInstance {
     #[cfg(feature = "phobos")]
     pub fn is_flagged_discarded(&self) -> bool {
         self.should_be_discarded
-    }
-
-    #[cfg(feature = "phobos")]
-    pub(crate) fn mark_discarded(&mut self) {
-        self.should_be_discarded = true;
     }
 
     #[cfg(feature = "phobos")]
@@ -884,6 +877,14 @@ pub(crate) fn range_with_attach_effects(
     if range == WEAPON_RANGE_ALWAYS_IN_RANGE_LEPTONS {
         return range;
     }
+    // VERA's Extra Upgrade Crates: the Range crates taken, before the
+    // effects; none leaves the range untouched.
+    let crates = &entity.seldom.crate_multipliers;
+    let range = if range > 0 && crates.has_range() {
+        (f64::from(range) * crates.range_factor()).min(f64::from(i32::MAX / 2)) as i32
+    } else {
+        range
+    };
     let module = entity.module_range_terms();
     #[cfg(feature = "phobos")]
     if entity.phobos_stat_multipliers().has_range_modifier {

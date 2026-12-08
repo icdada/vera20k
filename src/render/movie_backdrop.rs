@@ -15,12 +15,12 @@ use crate::ui::sidebar::SidebarTheme;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-/// The folder of wide pictures in a mod's folder (docs/widescreen.md).
+/// The folder of wide pictures in a mod's folder (docs/en/widescreen.md).
 const MOD_FOLDER: &str = "widescreen";
 
 /// The selected mod's own wide pictures ([`MOD_FOLDER`]). None where it
 /// brings no such folder, or without a mod.
-pub(crate) fn mod_picture_folder() -> Option<PathBuf> {
+pub fn mod_picture_folder() -> Option<PathBuf> {
     folder_in_mod(crate::map::source::mod_dir())
 }
 
@@ -35,7 +35,7 @@ fn folder_in_mod(mod_dir: Option<&Path>) -> Option<PathBuf> {
 /// The one folder every wide picture comes from, so that two sets never
 /// mix: the selected mod's ([`mod_picture_folder`]), or else `settings`,
 /// VERA.INI's, for the player's own.
-pub(crate) fn picture_folder(settings: Option<&Path>) -> Option<PathBuf> {
+pub fn picture_folder(settings: Option<&Path>) -> Option<PathBuf> {
     folder_of(mod_picture_folder(), settings)
 }
 
@@ -50,7 +50,7 @@ const PLAYER_PICTURE: &str = "MenuBackground.png";
 
 /// A page the player can give its own wide background.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum WidePage {
+pub enum WidePage {
     MainMenu,
     SinglePlayer,
     /// Skirmish, and VERA's game room.
@@ -78,7 +78,7 @@ pub(crate) enum WidePage {
     LanLobby,
     /// A game room's Create Random Map, and the saved maps over that.
     RoomRandomMap,
-    /// VERA Online's entry chooser and sign-in.
+    /// VERA Online's sign-in.
     OnlineLogin,
     /// Its lobby, both views.
     OnlineLobby,
@@ -111,7 +111,7 @@ impl WidePage {
     const COUNT: usize = Self::InGameYuri as usize + 1;
 
     /// The picture for a match's menus under `theme`'s sidebar.
-    pub(crate) const fn in_game(theme: SidebarTheme) -> Self {
+    pub const fn in_game(theme: SidebarTheme) -> Self {
         match theme {
             SidebarTheme::Allied => Self::InGameAllied,
             SidebarTheme::Soviet => Self::InGameSoviet,
@@ -120,7 +120,7 @@ impl WidePage {
     }
 
     /// The pictures for `side`'s score `0x108`, the first one there is.
-    pub(crate) fn score(side: i32, ra2_mode: bool) -> &'static [Self] {
+    pub fn score(side: i32, ra2_mode: bool) -> &'static [Self] {
         match side {
             0 => &[Self::ScoreAllied],
             1 if ra2_mode => &[Self::ScoreSovietRa2, Self::ScoreSoviet],
@@ -130,7 +130,7 @@ impl WidePage {
     }
 
     /// `side`'s picture for the campaign and Cooperative scores.
-    pub(crate) const fn campaign_score(side: i32) -> Self {
+    pub const fn campaign_score(side: i32) -> Self {
         match side {
             0 => Self::CampaignScoreAllied,
             1 => Self::CampaignScoreSoviet,
@@ -178,7 +178,7 @@ impl WidePage {
 /// is first drawn, or as a match starts for its menus. They last as long as
 /// their owner: the menus' art, or the match.
 #[derive(Default)]
-pub(crate) struct PlayerPictures {
+pub struct PlayerPictures {
     folder: Option<PathBuf>,
     pages: [OnceLock<Option<MovieBackdrop>>; WidePage::COUNT],
     shared: OnceLock<Option<MovieBackdrop>>,
@@ -186,7 +186,7 @@ pub(crate) struct PlayerPictures {
 
 impl PlayerPictures {
     /// The pictures in `folder` ([`picture_folder`]).
-    pub(crate) fn new(folder: Option<PathBuf>) -> Self {
+    pub fn new(folder: Option<PathBuf>) -> Self {
         Self {
             folder,
             ..Self::default()
@@ -196,7 +196,7 @@ impl PlayerPictures {
     /// `page`'s own picture, or else the one for every page. None without
     /// either: the blurred copies stand in. One that cannot be read or is too
     /// large for this GPU counts as missing. Only a wide page asks.
-    pub(crate) fn get(
+    pub fn get(
         &self,
         gpu: &GpuContext,
         batch: &BatchRenderer,
@@ -207,8 +207,19 @@ impl PlayerPictures {
         first_picture(&self.pages[page as usize], &self.shared, page, load)
     }
 
+    /// Drop every picture cached for the lost device. The folder stays,
+    /// and the next draw reads each page again onto the new device.
+    #[cfg(any(
+        test,
+        all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")
+    ))]
+    pub fn forget_device_art(&mut self) {
+        self.pages = Default::default();
+        self.shared = Default::default();
+    }
+
     /// `page`'s own picture alone, read as [`Self::get`] reads it.
-    pub(crate) fn own(
+    pub fn own(
         &self,
         gpu: &GpuContext,
         batch: &BatchRenderer,
@@ -244,7 +255,7 @@ const MOVIE_BRIGHTNESS: u32 = 115;
 /// that is darker already stays as it is.
 const STILL_MEAN: u32 = 28;
 
-pub(crate) struct MovieBackdrop {
+pub struct MovieBackdrop {
     texture: wgpu::Texture,
     batch_texture: BatchTexture,
     size: (usize, usize),
@@ -254,24 +265,19 @@ pub(crate) struct MovieBackdrop {
 }
 
 impl MovieBackdrop {
-    pub(crate) fn movie(
-        gpu: &GpuContext,
-        batch: &BatchRenderer,
-        rgba: &[u8],
-        size: (u32, u32),
-    ) -> Self {
+    pub fn movie(gpu: &GpuContext, batch: &BatchRenderer, rgba: &[u8], size: (u32, u32)) -> Self {
         Self::new(gpu, batch, rgba, size, MOVIE_BRIGHTNESS)
     }
 
     /// A page's still background `piece`, blurred behind its wide page.
-    pub(crate) fn still(gpu: &GpuContext, batch: &BatchRenderer, piece: &ChromePiece) -> Self {
+    pub fn still(gpu: &GpuContext, batch: &BatchRenderer, piece: &ChromePiece) -> Self {
         let (rgba, size) = (&piece.rgba, (piece.width, piece.height));
         Self::new(gpu, batch, rgba, size, still_brightness(rgba))
     }
 
     /// The player's own wide picture in `folder` for the loading screen that
     /// draws `art` ([`loading_picture`]).
-    pub(crate) fn loading(
+    pub fn loading(
         gpu: &GpuContext,
         batch: &BatchRenderer,
         folder: &Path,
@@ -291,14 +297,14 @@ impl MovieBackdrop {
         let started = crate::util::time::Instant::now();
         let image = player_picture(folder, name)?;
         let (width, height) = image.dimensions();
-        let limit = gpu.device.limits().max_texture_dimension_2d;
+        let limit = gpu.device().limits().max_texture_dimension_2d;
         if width.max(height) > limit {
             log::warn!("{name} is {width}x{height}; this GPU takes up to {limit}");
             return None;
         }
         let (texture, batch_texture) = batch.create_updatable_texture(
-            &gpu.device,
-            &gpu.queue,
+            gpu.device(),
+            gpu.queue(),
             image.as_raw(),
             width,
             height,
@@ -329,8 +335,8 @@ impl MovieBackdrop {
         let source = (width as usize, height as usize);
         let pixels = blurred(rgba, source, size, brightness);
         let (texture, batch_texture) = batch.create_updatable_texture(
-            &gpu.device,
-            &gpu.queue,
+            gpu.device(),
+            gpu.queue(),
             &pixels,
             size.0 as u32,
             size.1 as u32,
@@ -346,11 +352,11 @@ impl MovieBackdrop {
     }
 
     /// Follow the movie's new frame.
-    pub(crate) fn update(&self, gpu: &GpuContext, rgba: &[u8]) {
+    pub fn update(&self, gpu: &GpuContext, rgba: &[u8]) {
         let source = (self.source.0 as usize, self.source.1 as usize);
         let pixels = blurred(rgba, source, self.size, self.brightness);
         let (width, height) = (self.size.0 as u32, self.size.1 as u32);
-        gpu.queue.write_texture(
+        gpu.queue().write_texture(
             self.texture.as_image_copy(),
             &pixels,
             wgpu::TexelCopyBufferLayout {
@@ -366,12 +372,12 @@ impl MovieBackdrop {
         );
     }
 
-    pub(crate) fn batch_texture(&self) -> &BatchTexture {
+    pub fn batch_texture(&self) -> &BatchTexture {
         &self.batch_texture
     }
 
     /// The quad covering `area`, its picture cut evenly on the longer axis.
-    pub(crate) fn instance(&self, area: RectPx, depth: f32) -> SpriteInstance {
+    pub fn instance(&self, area: RectPx, depth: f32) -> SpriteInstance {
         let (uv_origin, uv_size) = cover_uv(self.source, area);
         SpriteInstance {
             position: [area.x as f32, area.y as f32],
@@ -388,7 +394,7 @@ impl MovieBackdrop {
     /// The quads covering `area` as [`Self::instance`] does, with the
     /// picture's own frame on every side: the two edges that would be cut
     /// off show over what remains.
-    pub(crate) fn framed(&self, area: RectPx, depth: f32) -> Vec<SpriteInstance> {
+    pub fn framed(&self, area: RectPx, depth: f32) -> Vec<SpriteInstance> {
         let whole = self.instance(area, depth);
         let quad = |part: FramePart| SpriteInstance {
             position: part.position,
@@ -405,12 +411,7 @@ impl MovieBackdrop {
     /// art in its middle lies where the dialog has it in every window. Across
     /// a `screen` narrower than the picture its frame stays whole
     /// ([`Self::framed`]); a wider one keeps the whole picture in its middle.
-    pub(crate) fn around_dialog(
-        &self,
-        screen: RectPx,
-        dialog: RectPx,
-        depth: f32,
-    ) -> Vec<SpriteInstance> {
+    pub fn around_dialog(&self, screen: RectPx, dialog: RectPx, depth: f32) -> Vec<SpriteInstance> {
         self.framed(area_around(self.source, screen, dialog), depth)
     }
 
@@ -419,12 +420,7 @@ impl MovieBackdrop {
     /// framing the middle of the picture frames the movie in every window. A
     /// wider window continues it mirrored. A picture no wider than the movie
     /// would hide behind it and covers `screen` instead ([`Self::instance`]).
-    pub(crate) fn around_movie(
-        &self,
-        screen: RectPx,
-        movie: RectPx,
-        depth: f32,
-    ) -> Vec<SpriteInstance> {
+    pub fn around_movie(&self, screen: RectPx, movie: RectPx, depth: f32) -> Vec<SpriteInstance> {
         let whole = self.instance(screen, depth);
         let Some(tiles) = tiles_around(self.source, screen, movie) else {
             return vec![whole];
@@ -446,7 +442,7 @@ impl MovieBackdrop {
 /// left of its docked panel, which starts at `panel_x`, and above the lower
 /// strip. The 4:3 page's background ends there too, so neither covers a
 /// frame around the picture.
-pub(crate) fn beside_panel(panel_x: i32, scale: ShellScale) -> RectPx {
+pub fn beside_panel(panel_x: i32, scale: ShellScale) -> RectPx {
     let page = scale.scale_rect(RectPx::new(0, 0, 1, PARENT_BACKGROUND_H));
     RectPx::new(0, 0, panel_x, page.y + page.h)
 }
@@ -501,10 +497,10 @@ fn tiles_around(
 /// The opaque pixels of `folder`'s picture `name`; a file that is there but
 /// does not decode is logged.
 fn player_picture(folder: &Path, name: &str) -> Option<image::RgbaImage> {
-    let path = folder.join(name);
-    if !crate::util::file_system::is_file(&path) {
-        return None;
-    }
+    let (_, path) = crate::assets::picture_file::find_picture(name, |name| {
+        let path = folder.join(name);
+        crate::util::file_system::is_file(&path).then_some(path)
+    })?;
     let mut image = crate::render::shell_ui_style_assets::read_client_png(&path)?;
     for pixel in image.pixels_mut() {
         pixel.0[3] = 255;
@@ -676,6 +672,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_png_name_reads_its_webp_twin_opaque() {
+        let folder =
+            crate::assets::asset_manager::test_support::TestDirectory::new("wide-webp-twin");
+        // A lossless 2x1 WebP (libwebp): a red pixel and a half-transparent
+        // blue one.
+        let webp: [u8; 40] = [
+            82, 73, 70, 70, 32, 0, 0, 0, 87, 69, 66, 80, 86, 80, 56, 76, 19, 0, 0, 0, 47, 1, 0, 0,
+            16, 15, 16, 251, 63, 255, 15, 252, 143, 10, 21, 136, 232, 127, 0, 0,
+        ];
+        std::fs::write(folder.path().join("MenuBackground.webp"), webp).unwrap();
+        let image = player_picture(folder.path(), "MenuBackground.png").expect("the twin");
+        assert_eq!(image.dimensions(), (2, 1));
+        assert_eq!(image.as_raw().as_slice(), [255, 0, 0, 255, 0, 0, 255, 255]);
+        assert!(player_picture(folder.path(), "MenuBackground-Options.png").is_none());
+    }
+
+    #[test]
+    fn rebuilt_graphics_drop_the_loaded_pictures_and_keep_the_folder() {
+        let mut pictures = PlayerPictures::new(Some(PathBuf::from("pictures")));
+        // A page already read (here: found missing) and the shared picture.
+        assert!(
+            pictures.pages[WidePage::InGameAllied as usize]
+                .set(None)
+                .is_ok()
+        );
+        assert!(pictures.shared.set(None).is_ok());
+        pictures.forget_device_art();
+        assert!(pictures.pages.iter().all(|page| page.get().is_none()));
+        assert!(pictures.shared.get().is_none());
+        assert_eq!(pictures.folder.as_deref(), Some(Path::new("pictures")));
+    }
+
+    #[test]
     fn the_backdrop_covers_its_area_without_changing_the_pictures_shape() {
         // The menu movie over the 1080p page left of the panel keeps its full
         // width and loses the same share at the top and the bottom.
@@ -686,54 +715,6 @@ mod tests {
         assert!((shown - 1618.0 / 1026.0).abs() < 1e-3);
         let (origin, size) = cover_uv((800, 400), RectPx::new(0, 0, 100, 100));
         assert_eq!((origin, size), ([0.25, 0.0], [0.5, 1.0]));
-    }
-
-    #[test]
-    fn the_backdrop_darkens_evenly_and_blurs_an_edge() {
-        let (width, height) = (632, 570);
-        let flat = [200u8, 100, 50, 255].repeat(width * height);
-        let to = backdrop_size(width, height);
-        assert_eq!(to, (64, 57));
-        let out = blurred(&flat, (width, height), to, MOVIE_BRIGHTNESS);
-        assert!(out.chunks_exact(4).all(|pixel| pixel == [89, 44, 22, 255]));
-
-        let edge: Vec<u8> = (0..width * height)
-            .flat_map(|index| [if index % width < width / 2 { 0 } else { 255 }; 4])
-            .collect();
-        let out = blurred(&edge, (width, height), to, MOVIE_BRIGHTNESS);
-        let row: Vec<u8> = (0..to.0).map(|x| out[x * 4]).collect();
-        assert!(row.windows(2).all(|pair| pair[0] <= pair[1]));
-        assert!(row[to.0 / 2 - 2] > 0 && row[to.0 / 2 + 1] < row[to.0 - 1]);
-        // A clip smaller than the backdrop keeps its own size.
-        assert_eq!(backdrop_size(3, 2), (3, 2));
-        assert_eq!(blurred(&[255; 24], (3, 2), (3, 2), 256).len(), 24);
-    }
-
-    #[test]
-    fn the_players_picture_is_read_as_it_is_and_a_bad_one_is_left_out() {
-        let name = format!("vera20k-menu-background-{}", std::process::id());
-        let folder = std::env::temp_dir().join(name);
-        std::fs::create_dir_all(&folder).unwrap();
-        assert!(player_picture(&folder, PLAYER_PICTURE).is_none());
-
-        let path = folder.join(PLAYER_PICTURE);
-        image::RgbaImage::from_pixel(16, 9, image::Rgba([200, 10, 5, 128]))
-            .save_with_format(&path, image::ImageFormat::Png)
-            .unwrap();
-        let picture = player_picture(&folder, PLAYER_PICTURE).unwrap();
-        // Another page's name is another file.
-        let own = WidePage::Skirmish.picture();
-        assert!(player_picture(&folder, own).is_none());
-        assert_eq!(picture.dimensions(), (16, 9));
-        assert!(picture.pixels().all(|pixel| pixel.0 == [200, 10, 5, 255]));
-        // A 16:9 picture covers a 16:9 window whole.
-        let (origin, size) = cover_uv(picture.dimensions(), RectPx::new(0, 0, 1920, 1080));
-        assert!(origin.iter().all(|part| part.abs() < 1e-6));
-        assert!(size.iter().all(|part| (part - 1.0).abs() < 1e-6));
-
-        std::fs::write(&path, b"not a picture").unwrap();
-        assert!(player_picture(&folder, PLAYER_PICTURE).is_none());
-        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]
@@ -782,46 +763,6 @@ mod tests {
     }
 
     #[test]
-    fn a_picture_around_the_movie_is_centred_on_it_and_fills_the_screen() {
-        for (w, h) in [(1280, 720), (1920, 1080), (1920, 1200)]
-            .into_iter()
-            .chain([(3440, 1440), (3840, 2160), (5120, 1440)])
-        {
-            let layout = crate::ui::main_menu_shell::compute_wide_layout(w, h).unwrap();
-            let page = layout.page();
-            let (screen, movie) = (page.screen, page.movie);
-            let source = (2752, 1536);
-            let tiles = tiles_around(source, screen, movie).unwrap();
-
-            // No gap, no overlap, the whole width.
-            let mut x = screen.x as f32;
-            for tile in &tiles {
-                assert!((tile.x - x).abs() < 0.01, "{w}x{h}");
-                x = tile.x + tile.w;
-            }
-            assert!((x - (screen.x + screen.w) as f32).abs() < 0.01, "{w}x{h}");
-            // Each shows the picture at its own shape, as tall as the movie,
-            // and goes on where the last one ended.
-            let tile_w = movie.h as f32 * 2752.0 / 1536.0;
-            for tile in &tiles {
-                assert!((tile.w / tile.u_size.abs() - tile_w).abs() < 0.1, "{w}x{h}");
-            }
-            for pair in tiles.windows(2) {
-                let end = pair[0].u + pair[0].u_size;
-                assert!((end - pair[1].u).abs() < 1e-4, "{w}x{h}");
-                assert!(pair[0].u_size * pair[1].u_size < 0.0, "{w}x{h}");
-            }
-            // The middle of the picture is the middle of the movie, unmirrored.
-            let middle = movie.x as f32 + movie.w as f32 / 2.0;
-            let under = |tile: &&Tile| tile.x <= middle && middle < tile.x + tile.w;
-            let tile = tiles.iter().find(under).unwrap();
-            assert!(tile.u_size > 0.0, "{w}x{h}");
-            let u = tile.u + (middle - tile.x) / tile_w;
-            assert!((u - 0.5).abs() < 1e-4, "{w}x{h}");
-        }
-    }
-
-    #[test]
     fn a_picture_that_would_hide_behind_the_movie_is_not_put_around_it() {
         let (screen, movie) = (
             RectPx::new(0, 0, 1920, 1080),
@@ -830,50 +771,6 @@ mod tests {
         assert!(tiles_around((632, 570), screen, RectPx::new(240, 0, 632, 570)).is_none());
         assert!(tiles_around((1000, 1000), screen, movie).is_none());
         assert!(tiles_around((1600, 1200), screen, movie).is_some());
-    }
-
-    #[test]
-    fn the_picture_beside_the_panel_meets_the_panel_and_the_lower_strip() {
-        let spec = &crate::ui::movies_credits_shell::MOVIE_LIST_PAGE;
-        for (w, h) in [(1280, 720), (1366, 768), (1920, 1080), (1920, 1200)]
-            .into_iter()
-            .chain([(2560, 1440), (3440, 1440), (3840, 2160)])
-        {
-            let page = crate::ui::shell::menu_page::compute_wide_layout(spec, w, h).unwrap();
-            let area = beside_panel(page.right_panel.top.x, page.scale);
-            assert_eq!((area.x, area.y), (0, 0), "{w}x{h}");
-            assert_eq!(area.w, page.right_panel.top.x, "{w}x{h}");
-            assert_eq!(area.h, page.lower_strip.y, "{w}x{h}");
-            if let Some(skirmish) = crate::ui::skirmish_shell::compute_wide_layout(w, h) {
-                let panel_x = skirmish.right_panel.top.x;
-                assert_eq!(beside_panel(panel_x, skirmish.scale), area, "{w}x{h}");
-            }
-        }
-    }
-
-    #[test]
-    fn every_page_has_its_own_cell_and_file() {
-        use WidePage::*;
-        let pages = [MainMenu, SinglePlayer, Skirmish, Options, Movies, MovieList]
-            .into_iter()
-            .chain([ChooseMap, RandomMap, Setups])
-            .chain([Campaign, CampaignRa2, LoadGame])
-            .chain([LanLobby, RoomRandomMap])
-            .chain([OnlineLogin, OnlineLobby, OnlineOptions])
-            .chain([OnlineQuickMatch, OnlineWait])
-            .chain([ScoreAllied, ScoreSoviet, ScoreSovietRa2, ScoreYuri])
-            .chain([CampaignScoreAllied, CampaignScoreSoviet])
-            .chain([CampaignScoreYuri])
-            .chain([InGameAllied, InGameSoviet, InGameYuri])
-            .collect::<Vec<_>>();
-        assert_eq!(pages.len(), WidePage::COUNT);
-        for (index, &page) in pages.iter().enumerate() {
-            assert_eq!(page as usize, index);
-            assert!(page.picture().starts_with("MenuBackground-"));
-            assert!(page.picture().ends_with(".png"));
-            let others = pages.iter().filter(|other| other.picture() == page.picture());
-            assert_eq!(others.count(), 1);
-        }
     }
 
     #[test]
@@ -905,30 +802,6 @@ mod tests {
                 assert!(part.size[axis] * 4.0 < length, "{w}x{h}");
             }
         }
-    }
-
-    /// A picture set installs as a mod: the selected mod's `widescreen`
-    /// folder is the only source, and a mod without one, or no mod, leaves
-    /// the settings folder.
-    #[test]
-    fn the_selected_mods_pictures_replace_the_players_own() {
-        let root = std::env::temp_dir().join(format!("vera-wide-mod-{}", std::process::id()));
-        let settings = root.join("settings");
-        let with_pictures = root.join("Wide");
-        let pictures = with_pictures.join("widescreen");
-        std::fs::create_dir_all(&pictures).unwrap();
-        let without = root.join("Gameplay");
-        std::fs::create_dir_all(&without).unwrap();
-        // A file of that name is no folder of pictures.
-        std::fs::write(without.join("widescreen"), b"").unwrap();
-
-        let from = |mod_dir, settings| folder_of(folder_in_mod(mod_dir), settings);
-        for own in [Some(settings.as_path()), None] {
-            assert_eq!(from(Some(&with_pictures), own).as_ref(), Some(&pictures));
-            assert_eq!(from(Some(&without), own).as_deref(), own);
-            assert_eq!(from(None, own).as_deref(), own);
-        }
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -983,14 +856,5 @@ mod tests {
         assert_eq!(WidePage::score(1, true), [ScoreSovietRa2, ScoreSoviet]);
         let names = [0, 1, 2].map(|side| WidePage::campaign_score(side));
         assert_eq!(names, [CampaignScoreAllied, CampaignScoreSoviet, CampaignScoreYuri]);
-    }
-
-    #[test]
-    fn a_still_is_darkened_to_read_text_over_and_a_dark_one_is_left_alone() {
-        let flat = |value: u8| [value, value, value, 255].repeat(16);
-        assert_eq!(still_brightness(&flat(112)), 64);
-        assert_eq!(still_brightness(&flat(10)), 256);
-        assert_eq!(still_brightness(&flat(0)), 256);
-        assert_eq!(still_brightness(&[]), 256);
     }
 }

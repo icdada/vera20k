@@ -50,7 +50,7 @@ impl Simulation {
             &self.session,
             &self.team_script_vm,
             &self.houses,
-            self.resolved_terrain.as_ref(),
+            self.map.resolved_terrain.as_ref(),
             id,
             rules,
         );
@@ -78,7 +78,7 @@ impl Simulation {
             &self.session,
             &self.team_script_vm,
             &self.houses,
-            self.resolved_terrain.as_ref(),
+            self.map.resolved_terrain.as_ref(),
             id,
             rules,
         );
@@ -143,6 +143,7 @@ pub(crate) fn house_nearest_bridge_unit(
     terrain: Option<&ResolvedTerrainGrid>,
     house: InternedId,
     coord: [i32; 3],
+    ra2: bool,
 ) -> Option<u64> {
     let center = ((coord[0] / 256) as i16, (coord[1] / 256) as i16);
     let mut best = None;
@@ -173,7 +174,7 @@ pub(crate) fn house_nearest_bridge_unit(
         }
         let there = crate::sim::movement::ground_pose::object_get_coords(unit, terrain);
         let there = [there.x, there.y, there.z];
-        if !house_outside_zones(houses, terrain, owner, there)
+        if !house_outside_zones(houses, terrain, owner, there, ra2)
             || air_movement::current_fly_height(unit, terrain) < BRIDGE_TARGET_MIN_HEIGHT
             || unit.cloak().is_some_and(|cloak| cloak.is_fully_cloaked())
         {
@@ -240,7 +241,7 @@ impl GuardHost for WorldGuard<'_> {
     fn assign_own_cell(&mut self) {
         let coord =
             crate::sim::movement::ground_pose::position_world_coord(&self.entity().position);
-        let (x, y) = self.sim.resolved_terrain.as_ref().map_or_else(
+        let (x, y) = self.sim.map.resolved_terrain.as_ref().map_or_else(
             || crate::sim::movement::coord_cell(coord),
             |terrain| {
                 let cells = crate::map::resolved_terrain::NativeCellQuery::canonical(terrain);
@@ -280,8 +281,8 @@ impl GuardHost for WorldGuard<'_> {
             &self.sim.house_alliances,
             &mut self.sim.lifecycle_test_events,
             &self.sim.houses,
-            self.sim.zone_grid.as_ref(),
-            self.sim.resolved_terrain.as_ref(),
+            self.sim.map.zone_grid.as_ref(),
+            self.sim.map.resolved_terrain.as_ref(),
             &self.sim.ares_tunnels,
             self.id,
             self.rules,
@@ -341,9 +342,10 @@ impl GuardHost for WorldGuard<'_> {
             &self.sim.interner,
             &self.sim.house_alliances,
             &self.sim.houses,
-            self.sim.resolved_terrain.as_ref(),
+            self.sim.map.resolved_terrain.as_ref(),
             entity.owner(),
             [coord.x, coord.y, coord.z],
+            self.rules.ra2(),
         ) else {
             return;
         };
@@ -361,7 +363,7 @@ impl GuardHost for WorldGuard<'_> {
     fn in_air(&mut self) -> bool {
         air_movement::is_high_flying(
             self.entity(),
-            self.sim.resolved_terrain.as_ref(),
+            self.sim.map.resolved_terrain.as_ref(),
             Some((self.rules, &self.sim.interner)),
         )
     }

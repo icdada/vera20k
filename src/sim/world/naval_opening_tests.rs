@@ -16,6 +16,7 @@ use crate::sim::world::rally_cell_input::factory_rally_cell_input;
 use crate::sim::world::rally_cell_input::initialize_naval_rally_point;
 use crate::sim::world::sim_construction::intern_rule_type_ids;
 use crate::sim::world::sim_construction::resolve_type_handles;
+use crate::sim::world::world_spawn::construct_object_limbo_at_height;
 use crate::sim::world::{FrameEffects, PlacementEvidence};
 
 fn yard_fixture(rules: &RuleSet, name: &str, water: bool) -> (Simulation, u64) {
@@ -26,18 +27,25 @@ fn yard_fixture(rules: &RuleSet, name: &str, water: bool) -> (Simulation, u64) {
     };
     intern_rule_type_ids(&mut sim.interner, rules);
     resolve_type_handles(&mut sim.interner, &mut sim.rule_handles, rules);
-    let id = sim
-        .construct_object_limbo_at_height(
-            name,
-            "Americans",
-            12,
-            12,
-            0,
-            0,
-            rules,
-            &mut FrameEffects::default(),
-        )
-        .unwrap();
+    let id = construct_object_limbo_at_height(
+        &mut sim.substrate,
+        &mut sim.interner,
+        &sim.session,
+        &sim.object_placement_scope,
+        &mut sim.scenario_rng,
+        &mut sim.native_unique_ids,
+        &mut sim.houses,
+        &mut sim.planning,
+        name,
+        "Americans",
+        12,
+        12,
+        0,
+        0,
+        rules,
+        &mut FrameEffects::default(),
+    )
+    .unwrap();
     assert!(
         sim.reveal_constructed_object_at_height(
             id,
@@ -53,9 +61,7 @@ fn yard_fixture(rules: &RuleSet, name: &str, water: bool) -> (Simulation, u64) {
     );
     sim.substrate
         .entities
-        .get_mut(id)
-        .unwrap()
-        .finish_building_construction_for_test();
+        .finish_building_construction_for_test(id);
     assert_eq!(
         sim.substrate.entities.get(id).unwrap().archive_target(),
         None
@@ -93,7 +99,7 @@ fn dispatch(sim: &mut Simulation, rules: &RuleSet) {
         &mut sim.local_commands,
         &sim.dispatch_reserved_slots,
         &mut sim.frame_command_admissions,
-        *sim.replaying_recorded_commands,
+        sim.replaying_recorded_commands,
     );
     for command in commands {
         let owner = sim.interner.resolve(command.owner).to_owned();
@@ -301,7 +307,7 @@ fn an_accepted_default_survives_capture_when_the_replacement_event_is_refused() 
         &mut sim.local_commands,
         &sim.dispatch_reserved_slots,
         &mut sim.frame_command_admissions,
-        *sim.replaying_recorded_commands,
+        sim.replaying_recorded_commands,
         std::iter::repeat_n(stop, capacity - 1)
     ));
     open(&mut sim, id, false, rules);
@@ -343,7 +349,7 @@ fn an_accepted_default_survives_capture_when_the_replacement_event_is_refused() 
         &mut sim.local_commands,
         &sim.dispatch_reserved_slots,
         &mut sim.frame_command_admissions,
-        *sim.replaying_recorded_commands,
+        sim.replaying_recorded_commands,
     ) {
         let owner = sim.interner.resolve(command.owner).to_owned();
         let _ = sim.apply_command(&owner, &command.payload, Some(rules));
@@ -377,7 +383,7 @@ fn naval_default_rally_obeys_outlist_saturation_and_recorded_replay() {
         &mut sim.local_commands,
         &sim.dispatch_reserved_slots,
         &mut sim.frame_command_admissions,
-        *sim.replaying_recorded_commands,
+        sim.replaying_recorded_commands,
         std::iter::repeat_n(stop, capacity)
     ));
     open(&mut sim, id, false, rules);
@@ -406,7 +412,7 @@ fn naval_default_rally_obeys_outlist_saturation_and_recorded_replay() {
         &mut live.local_commands,
         &live.dispatch_reserved_slots,
         &mut live.frame_command_admissions,
-        *live.replaying_recorded_commands,
+        live.replaying_recorded_commands,
     );
     assert_eq!(recorded.len(), 1);
     let (mut replay, replay_id) = yard_fixture(rules, "GAYARD", true);
@@ -530,15 +536,15 @@ fn default_rally_keeps_all_rng_streams_and_survives_a_pending_command_save() {
         &sim.terrain_objects,
         &sim.session,
         &sim.houses,
-        sim.zone_grid.as_ref(),
-        sim.path_grid.as_deref(),
-        sim.resolved_terrain.as_ref(),
-        sim.overlay_grid.as_ref(),
+        sim.map.zone_grid.as_ref(),
+        sim.map.path_grid.as_deref(),
+        sim.map.resolved_terrain.as_ref(),
+        sim.map.overlay_grid.as_ref(),
         &mut sim.pending_commands,
         &mut sim.local_commands,
         &sim.dispatch_reserved_slots,
         &mut sim.frame_command_admissions,
-        *sim.replaying_recorded_commands,
+        sim.replaying_recorded_commands,
         id,
         rules,
     );
@@ -598,9 +604,9 @@ fn a_failed_water_search_still_snaps_the_offset_null_cell() {
         &sim.terrain_objects,
         &sim.session,
         &sim.houses,
-        sim.zone_grid.as_ref(),
-        sim.resolved_terrain.as_ref(),
-        sim.overlay_grid.as_ref(),
+        sim.map.zone_grid.as_ref(),
+        sim.map.resolved_terrain.as_ref(),
+        sim.map.overlay_grid.as_ref(),
         id,
         (2, 2),
         rules,
@@ -618,15 +624,15 @@ fn a_failed_water_search_still_snaps_the_offset_null_cell() {
         &sim.terrain_objects,
         &sim.session,
         &sim.houses,
-        sim.zone_grid.as_ref(),
-        sim.path_grid.as_deref(),
-        sim.resolved_terrain.as_ref(),
-        sim.overlay_grid.as_ref(),
+        sim.map.zone_grid.as_ref(),
+        sim.map.path_grid.as_deref(),
+        sim.map.resolved_terrain.as_ref(),
+        sim.map.overlay_grid.as_ref(),
         &mut sim.pending_commands,
         &mut sim.local_commands,
         &sim.dispatch_reserved_slots,
         &mut sim.frame_command_admissions,
-        *sim.replaying_recorded_commands,
+        sim.replaying_recorded_commands,
         id,
         rules,
     );
@@ -678,11 +684,11 @@ fn two_searches_and_event_birth_match_the_original_supplied_map_control() {
         actor.lifecycle.set_in_limbo_for_test(false);
         actor.position.put_world_xy([1344, 1344]);
         sim.substrate.entities.insert(actor);
-        *sim.resolved_terrain = Some(terrain);
-        *sim.zone_grid = Some(zones.into());
-        *sim.substrate.raw_cell_occupation = raw;
-        *sim.playfield_bounds = Some(bounds());
-        *sim.playfield_size_height = Some(8);
+        sim.map.resolved_terrain = Some(terrain);
+        sim.map.zone_grid = Some(zones.into());
+        sim.substrate.raw_cell_occupation = raw;
+        sim.playfield_bounds = Some(bounds());
+        sim.playfield_size_height = Some(8);
         sim.session.set_binary_frame_for_test(frame);
         initialize_naval_rally_point(
             sim.playfield_bounds(),
@@ -695,15 +701,15 @@ fn two_searches_and_event_birth_match_the_original_supplied_map_control() {
             &sim.terrain_objects,
             &sim.session,
             &sim.houses,
-            sim.zone_grid.as_ref(),
-            sim.path_grid.as_deref(),
-            sim.resolved_terrain.as_ref(),
-            sim.overlay_grid.as_ref(),
+            sim.map.zone_grid.as_ref(),
+            sim.map.path_grid.as_deref(),
+            sim.map.resolved_terrain.as_ref(),
+            sim.map.overlay_grid.as_ref(),
             &mut sim.pending_commands,
             &mut sim.local_commands,
             &sim.dispatch_reserved_slots,
             &mut sim.frame_command_admissions,
-            *sim.replaying_recorded_commands,
+            sim.replaying_recorded_commands,
             1,
             &rules,
         );

@@ -53,6 +53,7 @@ fn transition_fixture(state: i32) -> Option<(Simulation, RuleSet, ResolvedTerrai
         sim.entity_mut_for_test(id)
             .unwrap()
             .set_cloak_for_test(Some(Box::new(serde_json::from_value(value).unwrap())));
+        crate::sim::snapshot::adopt_manager_caches_for_test(&mut sim);
     }
     Some((sim, rules, terrain, id))
 }
@@ -99,6 +100,7 @@ fn player_load_restarts_mid_cloak_without_reentering_cloak() {
 }
 
 #[test]
+#[ignore = "slow; CI runs it"]
 fn player_load_finishes_mid_uncloak_on_first_update() {
     let Some((saved, rules, terrain, id)) = transition_fixture(3) else {
         return;

@@ -208,10 +208,10 @@ fn area_guard_default_voice_matches_native_pre_gate_post_gate_and_main_continuat
                 .as_str()
                 .unwrap()
         };
-        *sim.main_rng = SimRng::from_native_state_hex_for_test(state(first, "rng_before", "main"));
-        *sim.scenario_rng =
+        sim.main_rng = SimRng::from_native_state_hex_for_test(state(first, "rng_before", "main"));
+        sim.scenario_rng =
             SimRng::from_native_state_hex_for_test(state(first, "rng_before", "scenario"));
-        *sim.mapgen_rng =
+        sim.mapgen_rng =
             SimRng::from_native_state_hex_for_test(state(first, "rng_before", "mapgen"));
         for receipt in receipts {
             let name = receipt["actor"].as_str().unwrap();
@@ -249,8 +249,8 @@ fn area_guard_default_voice_matches_native_pre_gate_post_gate_and_main_continuat
                     &mut sim.main_rng,
                     &sim.house_alliances,
                     &sim.houses,
-                    sim.resolved_terrain.as_ref(),
-                    sim.overlay_grid.as_ref(),
+                    sim.map.resolved_terrain.as_ref(),
+                    sim.map.overlay_grid.as_ref(),
                     &rules,
                     id,
                     "VoiceSpecialAttack",

@@ -132,7 +132,7 @@ pub(super) fn freeze_building_in_fog(
     visible: bool,
     context: UninitContext<'_>,
 ) {
-    let Some(entity) = entities.get(id) else {
+    let Some((slot, entity)) = entities.get_in_hot_slot(id) else {
         return;
     };
     let footprint = entity_occupancy_cells(entity);
@@ -140,10 +140,7 @@ pub(super) fn freeze_building_in_fog(
         return;
     };
     let cells = NativeCellQuery::canonical(terrain);
-    if !footprint
-        .iter()
-        .all(|&cell| fog.is_cell_object_fogged(viewer, cell, Some(&cells)))
-    {
+    if !fog.all_cells_object_fogged(viewer, footprint.iter().copied(), Some(&cells)) {
         return;
     }
     let rules = context.rules();
@@ -158,6 +155,7 @@ pub(super) fn freeze_building_in_fog(
         type_ref: entity.type_ref(),
         frame: crate::sim::building_art::current_body_frame(
             entity,
+            entities.stage_at(slot).value(),
             object,
             rules,
             type_tech_levels.get(object),
@@ -326,29 +324,36 @@ mod tests {
             &mut sim.terrain_objects,
             &mut sim.houses,
             &mut sim.movement_pass_cache,
-            &mut sim.resolved_terrain,
-            &mut sim.shared_cell_dummy,
-            &mut sim.real_cell_bridge_flags_0x1180,
-            &mut sim.dynamic_terrain_cells,
-            &mut sim.ice_cracks,
+            &mut sim.map.resolved_terrain,
+            &mut sim.map.shared_cell_dummy,
+            &mut sim.map.real_cell_bridge_flags_0x1180,
+            &mut sim.map.dynamic_terrain_cells,
+            &mut sim.map.ice_cracks,
             crate::map::resolved_terrain::ResolvedTerrainGrid::from_cells(32, 32, cells),
         );
         (sim, rules, viewer)
     }
 
     fn place(sim: &mut Simulation, rules: &RuleSet) -> u64 {
-        let id = sim
-            .construct_object_limbo_at_height(
-                "DEPOT",
-                "Other",
-                12,
-                12,
-                0,
-                0,
-                rules,
-                &mut FrameEffects::default(),
-            )
-            .unwrap();
+        let id = crate::sim::world::world_spawn::construct_object_limbo_at_height(
+            &mut sim.substrate,
+            &mut sim.interner,
+            &sim.session,
+            &sim.object_placement_scope,
+            &mut sim.scenario_rng,
+            &mut sim.native_unique_ids,
+            &mut sim.houses,
+            &mut sim.planning,
+            "DEPOT",
+            "Other",
+            12,
+            12,
+            0,
+            0,
+            rules,
+            &mut FrameEffects::default(),
+        )
+        .unwrap();
         sim.substrate
             .entities
             .get_mut(id)
@@ -360,8 +365,8 @@ mod tests {
                 z: 0,
             });
         sim.reveal_entity_with_rules(id, rules);
-        let entity = sim.substrate.entities.get_mut(id).unwrap();
-        entity.finish_building_construction_for_test();
+        let (entity, stage) = sim.substrate.entities.get_mut_with_stage(id).unwrap();
+        entity.finish_building_construction_for_test(stage);
         entity.seldom.selection.set_selected_for_test(true);
         id
     }
@@ -369,10 +374,10 @@ mod tests {
     #[test]
     fn automatic_shroud_growth_reaches_the_map_without_fog_and_preserves_saved_cadence() {
         let (mut sim, mut rules, viewer) = world();
-        *sim.playfield_bounds = Some(
+        sim.playfield_bounds = Some(
             crate::sim::cell_rect::PlayfieldBounds::from_normalized_local_size(16, 0, 0, 16, 16),
         );
-        *sim.playfield_size_height = Some(16);
+        sim.playfield_size_height = Some(16);
         rules.general = RuleSet::from_ini_with_fixed_art_for_test(
             &IniFile::from_str("[AudioVisual]\nShroudGrow=yes\nShroudRate=4\n"),
             &IniFile::empty(),
@@ -417,8 +422,8 @@ mod tests {
             &sim.house_alliances,
             &mut sim.houses,
             &mut sim.reveal_viewers,
-            &sim.path_grid,
-            &sim.resolved_terrain,
+            &sim.map.path_grid,
+            &sim.map.resolved_terrain,
             &mut sim.dirty_cells,
             &mut sim.power_states,
             &sim.trigger_runtime,
@@ -441,8 +446,8 @@ mod tests {
             &sim.house_alliances,
             &mut sim.houses,
             &mut sim.reveal_viewers,
-            &sim.path_grid,
-            &sim.resolved_terrain,
+            &sim.map.path_grid,
+            &sim.map.resolved_terrain,
             &mut sim.dirty_cells,
             &mut sim.power_states,
             &sim.trigger_runtime,
@@ -465,8 +470,8 @@ mod tests {
             &sim.house_alliances,
             &mut sim.houses,
             &mut sim.reveal_viewers,
-            &sim.path_grid,
-            &sim.resolved_terrain,
+            &sim.map.path_grid,
+            &sim.map.resolved_terrain,
             &mut sim.dirty_cells,
             &mut sim.power_states,
             &sim.trigger_runtime,
@@ -488,8 +493,8 @@ mod tests {
             &sim.house_alliances,
             &mut sim.houses,
             &mut sim.reveal_viewers,
-            &sim.path_grid,
-            &sim.resolved_terrain,
+            &sim.map.path_grid,
+            &sim.map.resolved_terrain,
             &mut sim.dirty_cells,
             &mut sim.power_states,
             &sim.trigger_runtime,
@@ -519,7 +524,7 @@ mod tests {
                 &sim.session,
                 &mut sim.fog,
                 &mut sim.lifecycle_outputs,
-                sim.resolved_terrain.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
                 viewer,
                 cell,
                 context.reborrow(),
@@ -538,7 +543,7 @@ mod tests {
             &sim.session,
             &mut sim.fog,
             &mut sim.lifecycle_outputs,
-            sim.resolved_terrain.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
             viewer,
             (13, 13),
             context.reborrow(),
@@ -556,12 +561,13 @@ mod tests {
                 .is_selected()
         );
         assert!(sim.fog.is_object_fogged(viewer, id));
-        let entity = sim.substrate.entities.get_mut(id).unwrap();
+        let (entity, stage) = sim.substrate.entities.get_mut_with_stage(id).unwrap();
         entity.health.set(1);
         assert_ne!(
             record.drawing.as_ref().unwrap().records[0].frame,
             crate::sim::building_art::current_body_frame(
                 entity,
+                stage.value(),
                 rules.object("DEPOT").unwrap(),
                 &rules,
                 0,
@@ -572,18 +578,18 @@ mod tests {
         assert!(!sim.fog.is_object_fogged(viewer, id));
         assert_eq!(sim.fog.fogged_objects().values().next(), Some(&record));
 
-        let terrain = sim.resolved_terrain.as_ref().unwrap().clone();
+        let terrain = sim.map.resolved_terrain.as_ref().unwrap().clone();
         let bytes = GameSnapshot::save(&sim, 0, 0, "frozen_building", 0);
         let mut restored = GameSnapshot::load(&bytes).unwrap().sim;
         crate::sim::world::sim_state_access::install_resolved_terrain_for_new_map(
             &mut restored.terrain_objects,
             &mut restored.houses,
             &mut restored.movement_pass_cache,
-            &mut restored.resolved_terrain,
-            &mut restored.shared_cell_dummy,
-            &mut restored.real_cell_bridge_flags_0x1180,
-            &mut restored.dynamic_terrain_cells,
-            &mut restored.ice_cracks,
+            &mut restored.map.resolved_terrain,
+            &mut restored.map.shared_cell_dummy,
+            &mut restored.map.real_cell_bridge_flags_0x1180,
+            &mut restored.map.dynamic_terrain_cells,
+            &mut restored.map.ice_cracks,
             terrain,
         );
         crate::sim::world::sim_construction::resolve_type_handles(
@@ -600,7 +606,7 @@ mod tests {
             &restored.substrate.entities,
             &restored.session,
             &mut restored.fog,
-            restored.resolved_terrain.as_ref(),
+            restored.map.resolved_terrain.as_ref(),
             viewer,
             (12, 12),
             context,
@@ -634,7 +640,7 @@ mod tests {
                 &sim.session,
                 &mut sim.fog,
                 &mut sim.lifecycle_outputs,
-                sim.resolved_terrain.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
                 viewer,
                 cell,
                 context.reborrow(),
@@ -651,7 +657,7 @@ mod tests {
             &sim.substrate.entities,
             &sim.session,
             &mut sim.fog,
-            sim.resolved_terrain.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
             viewer,
             (12, 12),
             context,
@@ -664,18 +670,25 @@ mod tests {
     fn regrowth_after_scout_leaves_freezes_building_on_the_native_timer() {
         let (mut sim, rules, viewer) = world();
         let building = place(&mut sim, &rules);
-        let scout = sim
-            .construct_object_limbo_at_height(
-                "SCOUT",
-                "Player",
-                12,
-                12,
-                0,
-                0,
-                &rules,
-                &mut FrameEffects::default(),
-            )
-            .unwrap();
+        let scout = crate::sim::world::world_spawn::construct_object_limbo_at_height(
+            &mut sim.substrate,
+            &mut sim.interner,
+            &sim.session,
+            &sim.object_placement_scope,
+            &mut sim.scenario_rng,
+            &mut sim.native_unique_ids,
+            &mut sim.houses,
+            &mut sim.planning,
+            "SCOUT",
+            "Player",
+            12,
+            12,
+            0,
+            0,
+            &rules,
+            &mut FrameEffects::default(),
+        )
+        .unwrap();
         sim.substrate
             .entities
             .get_mut(scout)
@@ -705,9 +718,9 @@ mod tests {
             &mut sim.lifecycle_outputs,
             &mut sim.houses,
             &mut sim.reveal_viewers,
-            &sim.path_grid,
-            &sim.resolved_terrain,
-            &mut sim.native_allocated_cell_cursor,
+            &sim.map.path_grid,
+            &sim.map.resolved_terrain,
+            &mut sim.map.native_allocated_cell_cursor,
             &mut sim.dirty_cells,
             &mut sim.power_states,
             &sim.trigger_runtime,
@@ -739,9 +752,9 @@ mod tests {
             &mut sim.lifecycle_outputs,
             &mut sim.houses,
             &mut sim.reveal_viewers,
-            &sim.path_grid,
-            &sim.resolved_terrain,
-            &mut sim.native_allocated_cell_cursor,
+            &sim.map.path_grid,
+            &sim.map.resolved_terrain,
+            &mut sim.map.native_allocated_cell_cursor,
             &mut sim.dirty_cells,
             &mut sim.power_states,
             &sim.trigger_runtime,
@@ -767,9 +780,9 @@ mod tests {
             &mut sim.lifecycle_outputs,
             &mut sim.houses,
             &mut sim.reveal_viewers,
-            &sim.path_grid,
-            &sim.resolved_terrain,
-            &mut sim.native_allocated_cell_cursor,
+            &sim.map.path_grid,
+            &sim.map.resolved_terrain,
+            &mut sim.map.native_allocated_cell_cursor,
             &mut sim.dirty_cells,
             &mut sim.power_states,
             &sim.trigger_runtime,
@@ -800,9 +813,9 @@ mod tests {
                 &mut sim.lifecycle_outputs,
                 &mut sim.houses,
                 &mut sim.reveal_viewers,
-                &sim.path_grid,
-                &sim.resolved_terrain,
-                &mut sim.native_allocated_cell_cursor,
+                &sim.map.path_grid,
+                &sim.map.resolved_terrain,
+                &mut sim.map.native_allocated_cell_cursor,
                 &mut sim.dirty_cells,
                 &mut sim.power_states,
                 &sim.trigger_runtime,
@@ -829,18 +842,25 @@ mod tests {
                 ));
             let building = place(&mut sim, &rules);
             for (owner, x, y) in [("Player", 12, 10), ("Remote", 24, 24)] {
-                let scout = sim
-                    .construct_object_limbo_at_height(
-                        "SCOUT",
-                        owner,
-                        x,
-                        y,
-                        0,
-                        0,
-                        &rules,
-                        &mut FrameEffects::default(),
-                    )
-                    .unwrap();
+                let scout = crate::sim::world::world_spawn::construct_object_limbo_at_height(
+                    &mut sim.substrate,
+                    &mut sim.interner,
+                    &sim.session,
+                    &sim.object_placement_scope,
+                    &mut sim.scenario_rng,
+                    &mut sim.native_unique_ids,
+                    &mut sim.houses,
+                    &mut sim.planning,
+                    "SCOUT",
+                    owner,
+                    x,
+                    y,
+                    0,
+                    0,
+                    &rules,
+                    &mut FrameEffects::default(),
+                )
+                .unwrap();
                 sim.substrate
                     .entities
                     .get_mut(scout)
@@ -876,8 +896,8 @@ mod tests {
             &mut first.lifecycle_outputs,
             &first.houses,
             &first.reveal_viewers,
-            first.resolved_terrain.as_ref(),
-            &mut first.native_allocated_cell_cursor,
+            first.map.resolved_terrain.as_ref(),
+            &mut first.map.native_allocated_cell_cursor,
             UninitContext::new(&rules),
         );
         crate::sim::world::shroud_refresh::initialize_fog_of_war(
@@ -894,8 +914,8 @@ mod tests {
             &mut second.lifecycle_outputs,
             &second.houses,
             &second.reveal_viewers,
-            second.resolved_terrain.as_ref(),
-            &mut second.native_allocated_cell_cursor,
+            second.map.resolved_terrain.as_ref(),
+            &mut second.map.native_allocated_cell_cursor,
             UninitContext::new(&rules),
         );
         crate::sim::world::shroud_refresh::tick_fog_regrowth(
@@ -916,9 +936,9 @@ mod tests {
             &mut first.lifecycle_outputs,
             &mut first.houses,
             &mut first.reveal_viewers,
-            &first.path_grid,
-            &first.resolved_terrain,
-            &mut first.native_allocated_cell_cursor,
+            &first.map.path_grid,
+            &first.map.resolved_terrain,
+            &mut first.map.native_allocated_cell_cursor,
             &mut first.dirty_cells,
             &mut first.power_states,
             &first.trigger_runtime,
@@ -942,9 +962,9 @@ mod tests {
             &mut second.lifecycle_outputs,
             &mut second.houses,
             &mut second.reveal_viewers,
-            &second.path_grid,
-            &second.resolved_terrain,
-            &mut second.native_allocated_cell_cursor,
+            &second.map.path_grid,
+            &second.map.resolved_terrain,
+            &mut second.map.native_allocated_cell_cursor,
             &mut second.dirty_cells,
             &mut second.power_states,
             &second.trigger_runtime,

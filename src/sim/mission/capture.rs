@@ -114,6 +114,10 @@ pub(crate) fn mission_capture(
     let hunts = sim.substrate.entities.get(id).is_some_and(|entity| {
         entity.attack_target.target().is_none()
             && !owner_is_human(&sim.session, &sim.houses, entity.owner())
+            && !sim
+                .houses
+                .get(&entity.owner())
+                .is_some_and(|house| house.commander_controls_units(rules))
             && !(entity.category() == EntityCategory::Infantry
                 && sim
                     .object_type(entity.type_ref(), rules)
@@ -137,11 +141,11 @@ pub(crate) fn mission_capture(
             &mut sim.sound_events,
             &sim.team_script_vm,
             &sim.houses,
-            sim.zone_grid.as_ref(),
-            &sim.path_grid,
-            &sim.resolved_terrain,
-            &sim.shared_cell_dummy,
-            sim.overlay_grid.as_ref(),
+            sim.map.zone_grid.as_ref(),
+            &sim.map.path_grid,
+            &sim.map.resolved_terrain,
+            &sim.map.shared_cell_dummy,
+            sim.map.overlay_grid.as_ref(),
             &sim.ares_firestorm,
             &sim.ares_tunnels,
             &sim.trigger_runtime,
@@ -155,7 +159,7 @@ pub(crate) fn mission_capture(
             &mut sim.substrate.entities,
             &sim.interner,
             &sim.houses,
-            sim.resolved_terrain.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
             sim.session.binary_frame(),
             id,
             MissionId::from_known(MissionType::Hunt),

@@ -59,6 +59,7 @@ fn retail_guard_slower_no_orders_yuri_to_the_unweighted_center() {
 }
 
 #[test]
+#[ignore = "slow; CI runs it"]
 fn retail_guard_slower_center_falls_back_when_infantry_cannot_enter_water() {
     let Some(Fixture {
         sim,
@@ -87,8 +88,8 @@ fn retail_guard_slower_center_falls_back_when_infantry_cannot_enter_water() {
             &sim.house_alliances,
             &sim.team_script_vm,
             &sim.houses,
-            sim.resolved_terrain.as_ref(),
-            sim.overlay_grid.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
+            sim.map.overlay_grid.as_ref(),
             &sim.ares_firestorm,
             actors[0],
             (14, 10),
@@ -102,6 +103,7 @@ fn retail_guard_slower_center_falls_back_when_infantry_cannot_enter_water() {
 }
 
 #[test]
+#[ignore = "slow; CI runs it"]
 fn retail_guard_slower_center_weights_an_unarmed_fast_member_once() {
     // YHVR has no Primary= and Speed=6 (15 leptons/frame). Foot4DBFD0's
     // NULL GetWeapon(0) test never passes, so it is counted once:
@@ -201,7 +203,7 @@ impl Fixture {
             &mut sim.scenario_rng,
             &mut sim.team_script_vm,
             &sim.houses,
-            sim.resolved_terrain.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
             &mut sim.trigger_runtime,
             team_type,
             Some(owner),
@@ -227,11 +229,11 @@ impl Fixture {
                 &sim.fog,
                 &mut sim.lifecycle_test_events,
                 &mut sim.houses,
-                &mut sim.zone_grid,
-                &mut sim.path_grid,
-                &sim.structure_navigation_cells,
-                &mut sim.resolved_terrain,
-                &mut sim.overlay_grid,
+                &mut sim.map.zone_grid,
+                &mut sim.map.path_grid,
+                &sim.map.structure_navigation_cells,
+                &mut sim.map.resolved_terrain,
+                &mut sim.map.overlay_grid,
                 &mut sim.power_states,
                 &sim.trigger_runtime,
                 id,
@@ -240,7 +242,7 @@ impl Fixture {
                 Some(&overlays),
             );
         }
-        let session = &mut *sim.session;
+        let session = &mut sim.session;
         session.set_binary_frame_for_test(session.binary_frame() + 1);
         sim.run_team_ai_pass(&rules, Some(&overlays), &mut FrameEffects::default());
         // Calc_Center6EAEE0 uses Foot4DBFD0's converted native speed, then asks

@@ -76,9 +76,9 @@ impl Fixture {
             &sim.session,
             &sim.house_alliances,
             &sim.houses,
-            sim.resolved_terrain.as_ref(),
-            &sim.shared_cell_dummy,
-            sim.overlay_grid.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
+            &sim.map.shared_cell_dummy,
+            sim.map.overlay_grid.as_ref(),
             id,
             &self.rules,
         );
@@ -96,7 +96,7 @@ impl Fixture {
         );
         let at = ground_pose::object_get_coords(
             self.sim.substrate.entities.get(target).unwrap(),
-            self.sim.resolved_terrain.as_ref(),
+            self.sim.map.resolved_terrain.as_ref(),
         );
         let payload = ProjectilePayload::new(
             assault.damage,
@@ -213,10 +213,10 @@ fn retail_electric_assault_enables_the_coils_overpowered_weapon() {
         Some(&TargetKind::Entity(target)),
         &f.sim.substrate.entities,
         &f.sim.terrain_objects,
-        f.sim.overlay_grid.as_ref(),
+        f.sim.map.overlay_grid.as_ref(),
         f.sim.session.binary_frame(),
         &f.sim.interner,
-        f.sim.resolved_terrain.as_ref(),
+        f.sim.map.resolved_terrain.as_ref(),
         Some(&f.sim.house_alliances),
     )
     .unwrap();
@@ -775,7 +775,7 @@ fn charging_attack_keeps_its_coil_until_a_direct_enemy_scan_succeeds() {
     let Some(mut f) = Fixture::new() else { return };
     let source = f.troopers[0];
     assert!(f.acquire(source));
-    let passive = f.sim.substrate.entities.get(source).unwrap().passive_scan;
+    let passive = f.sim.substrate.entities.passive_scan(source).unwrap();
     f.dispatch(source, MissionType::Attack);
     assert_eq!(
         f.sim
@@ -798,7 +798,7 @@ fn charging_attack_keeps_its_coil_until_a_direct_enemy_scan_succeeds() {
             .is_active()
     );
     assert_eq!(
-        f.sim.substrate.entities.get(source).unwrap().passive_scan,
+        f.sim.substrate.entities.passive_scan(source).unwrap(),
         passive
     );
 
@@ -818,7 +818,12 @@ fn charging_attack_keeps_its_coil_until_a_direct_enemy_scan_succeeds() {
     );
     assert!(!source.seldom.tesla_charger.is_active());
     assert_eq!(
-        source.passive_scan.timer(),
+        f.sim
+            .substrate
+            .entities
+            .passive_scan(source.stable_id())
+            .unwrap()
+            .timer(),
         passive.timer(),
         "direct scan never rearms the passive timer"
     );

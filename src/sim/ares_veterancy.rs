@@ -9,6 +9,7 @@ use crate::rules::ares_veterancy::PromotedRank;
 use crate::rules::ruleset::RuleSet;
 use crate::sim::combat::veterancy::{LEVEL_ELITE, LEVEL_UNSAMPLED, LEVEL_VETERAN};
 use crate::sim::entity_store::EntityStore;
+use crate::sim::ext_modules::ModuleEvent;
 use crate::sim::houses::Houses;
 use crate::sim::intern::StringInterner;
 use crate::sim::world::FrameChannel;
@@ -127,7 +128,7 @@ impl Simulation {
                         &self.substrate.entities,
                         &mut self.interner,
                         &mut self.sound_events,
-                        self.resolved_terrain.as_ref(),
+                        self.map.resolved_terrain.as_ref(),
                         id,
                         sound,
                         eva,
@@ -135,9 +136,9 @@ impl Simulation {
                 }
                 if flash
                     && flash_frames > 0
-                    && let Some(entity) = self.substrate.entities.get_mut(id)
+                    && let Some(flashing) = self.substrate.entities.flashing_mut(id)
                 {
-                    entity.flashing.start(flash_frames);
+                    flashing.start(flash_frames);
                 }
             }
         }
@@ -147,7 +148,7 @@ impl Simulation {
         // Wasm module `Promoted` (1 veteran, 2 elite), after the rank is
         // stored; a silent update (a passenger, a gunner) raises it too.
         if let Some(rank) = promoted {
-            self.raise_module_promoted(rules, effects, id, rank);
+            self.raise_module_event(rules, effects, ModuleEvent::promoted(id, rank));
         }
     }
 }

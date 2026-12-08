@@ -51,7 +51,11 @@ fn scene() -> (Simulation, RuleSet, u64, Vec<u64>) {
         .collect();
     let actor = sim.substrate.entities.get_mut(members[0]).unwrap();
     actor.health.set_for_test(50);
-    actor.estimated_health.reset(7);
+    sim.substrate
+        .entities
+        .estimated_health_mut_for_test(members[0])
+        .unwrap()
+        .reset(7);
     sim.substrate
         .entities
         .get_mut(members[1])
@@ -116,10 +120,10 @@ fn script68_converts_in_place_keeps_team_and_updates_native_counts_health_ammo_a
         &mut sim.projectiles,
         &mut sim.waves,
         &mut sim.expiry_listeners,
-        &mut sim.resolved_terrain,
-        &sim.shared_cell_dummy,
-        &mut sim.overlay_grid,
-        &mut sim.smudge_grid,
+        &mut sim.map.resolved_terrain,
+        &sim.map.shared_cell_dummy,
+        &mut sim.map.overlay_grid,
+        &mut sim.map.smudge_grid,
         &mut sim.dirty_cells,
         &sim.power_states,
         &mut sim.alpha_shapes,
@@ -153,7 +157,10 @@ fn script68_converts_in_place_keeps_team_and_updates_native_counts_health_ammo_a
     let actor = sim.entities().get(members[0]).unwrap();
     assert_eq!(sim.interner.resolve(actor.type_ref()), "NEW");
     assert_eq!(
-        (actor.health.current(), actor.estimated_health.get()),
+        (
+            actor.health.current(),
+            sim.entities().estimated_health(members[0]).unwrap().get()
+        ),
         (100, 100)
     );
     assert_eq!(
@@ -208,10 +215,10 @@ fn script68_converts_in_place_keeps_team_and_updates_native_counts_health_ammo_a
         &mut sim.projectiles,
         &mut sim.waves,
         &mut sim.expiry_listeners,
-        &mut sim.resolved_terrain,
-        &sim.shared_cell_dummy,
-        &mut sim.overlay_grid,
-        &mut sim.smudge_grid,
+        &mut sim.map.resolved_terrain,
+        &sim.map.shared_cell_dummy,
+        &mut sim.map.overlay_grid,
+        &mut sim.map.smudge_grid,
         &mut sim.dirty_cells,
         &sim.power_states,
         &mut sim.alpha_shapes,
@@ -243,10 +250,10 @@ fn script68_converts_in_place_keeps_team_and_updates_native_counts_health_ammo_a
         &mut sim.projectiles,
         &mut sim.waves,
         &mut sim.expiry_listeners,
-        &mut sim.resolved_terrain,
-        &sim.shared_cell_dummy,
-        &mut sim.overlay_grid,
-        &mut sim.smudge_grid,
+        &mut sim.map.resolved_terrain,
+        &sim.map.shared_cell_dummy,
+        &mut sim.map.overlay_grid,
+        &mut sim.map.smudge_grid,
         &mut sim.dirty_cells,
         &sim.power_states,
         &mut sim.alpha_shapes,
@@ -270,10 +277,10 @@ fn script68_converts_in_place_keeps_team_and_updates_native_counts_health_ammo_a
         &mut sim.projectiles,
         &mut sim.waves,
         &mut sim.expiry_listeners,
-        &mut sim.resolved_terrain,
-        &sim.shared_cell_dummy,
-        &mut sim.overlay_grid,
-        &mut sim.smudge_grid,
+        &mut sim.map.resolved_terrain,
+        &sim.map.shared_cell_dummy,
+        &mut sim.map.overlay_grid,
+        &mut sim.map.smudge_grid,
         &mut sim.dirty_cells,
         &sim.power_states,
         &mut sim.alpha_shapes,
@@ -314,7 +321,7 @@ fn script68_converts_in_place_keeps_team_and_updates_native_counts_health_ammo_a
         &sim.substrate.spotlights,
         &sim.interner,
         &sim.fog,
-        sim.resolved_terrain.as_ref(),
+        sim.map.resolved_terrain.as_ref(),
         &sim.power_states,
         sim.session.binary_frame(),
         light_id,
@@ -330,7 +337,7 @@ fn script68_converts_in_place_keeps_team_and_updates_native_counts_health_ammo_a
             &sim.substrate.spotlights,
             &sim.interner,
             &sim.fog,
-            sim.resolved_terrain.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
             &sim.power_states,
             sim.session.binary_frame(),
             light_id,
@@ -360,7 +367,7 @@ fn script68_converts_in_place_keeps_team_and_updates_native_counts_health_ammo_a
             &sim.substrate.spotlights,
             &sim.interner,
             &sim.fog,
-            sim.resolved_terrain.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
             &sim.power_states,
             sim.session.binary_frame(),
             light_id,
@@ -381,7 +388,7 @@ fn script68_converts_in_place_keeps_team_and_updates_native_counts_health_ammo_a
             &sim.substrate.spotlights,
             &sim.interner,
             &sim.fog,
-            sim.resolved_terrain.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
             &sim.power_states,
             sim.session.binary_frame(),
             light_id,
@@ -402,7 +409,7 @@ fn script68_converts_in_place_keeps_team_and_updates_native_counts_health_ammo_a
         &sim.substrate.spotlights,
         &sim.interner,
         &sim.fog,
-        sim.resolved_terrain.as_ref(),
+        sim.map.resolved_terrain.as_ref(),
         &sim.power_states,
         sim.session.binary_frame(),
         light_id,
@@ -463,7 +470,7 @@ fn script68_converts_in_place_keeps_team_and_updates_native_counts_health_ammo_a
             &restored.substrate.spotlights,
             &restored.interner,
             &restored.fog,
-            restored.resolved_terrain.as_ref(),
+            restored.map.resolved_terrain.as_ref(),
             &restored.power_states,
             restored.session.binary_frame(),
             light_id,
@@ -489,7 +496,7 @@ fn script68_converts_in_place_keeps_team_and_updates_native_counts_health_ammo_a
             &restored.substrate.spotlights,
             &restored.interner,
             &restored.fog,
-            restored.resolved_terrain.as_ref(),
+            restored.map.resolved_terrain.as_ref(),
             &restored.power_states,
             restored.session.binary_frame(),
             light_id,
@@ -498,7 +505,8 @@ fn script68_converts_in_place_keeps_team_and_updates_native_counts_health_ammo_a
         )
         .is_none()
     );
-    restored.techno_reactivate(foot_id, &rules, &mut FrameEffects::empty());
+    restored.techno_reactivate(foot_id, &rules);
+    restored.apply_call_follow_ups(&rules, &mut FrameEffects::empty());
     let recreated = restored
         .entities()
         .get(foot_id)
@@ -530,7 +538,7 @@ fn script68_converts_in_place_keeps_team_and_updates_native_counts_health_ammo_a
             &restored.substrate.spotlights,
             &restored.interner,
             &restored.fog,
-            restored.resolved_terrain.as_ref(),
+            restored.map.resolved_terrain.as_ref(),
             &restored.power_states,
             restored.session.binary_frame(),
             recreated,
