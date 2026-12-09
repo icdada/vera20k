@@ -593,6 +593,31 @@ Command-line flags override `config.toml` for one launch (handy for desktop shor
 | `-ra2` | Starts in Red Alert 2 mode (original RA2 INI/archive family). |
 | `--probe --mod MyMod` | Prints rules/mod compatibility info headlessly (see [external launches](spawn.md)). |
 
+#### Pointing at a whole install
+
+A folder that is a complete game installation of its own — its own `gamemd.exe`, or
+`ra2md.mix` beside `rulesmd.ini`, the way a pre-built Mental Omega folder is — can be used
+directly, without copying anything into `Mods/`:
+
+```toml
+[paths]
+mod = "C:/Program Files (x86)/Mental Omega"
+```
+
+or, for one launch:
+
+```
+vera20k.exe --mod "C:\Program Files (x86)\Mental Omega"
+```
+
+The folder is read as it stands: its files stand in for the game's own, its maps and campaign
+scenarios are scanned where they are, and when the install ships Ares (`ares.dll` or
+`ares.mix` beside the game) the mod is required to play with Ares on, so a launch with Ares
+set to Off refuses it with the ordinary notice instead of misreading its rules.
+
+A folder whose name is a plain name is still looked up under `Mods/`, so this changes nothing
+for the mods installed there.
+
 #### Importing mods in-game (`Add Mod`)
 
 On both desktop and Android, **Options → Mods → Add Mod** imports ZIP archives or extracted

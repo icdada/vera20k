@@ -235,6 +235,21 @@ impl ModDefinition {
         }
     }
 
+    /// A folder that is a whole installation of its own, such as a pre-built
+    /// Mental Omega: no `mod.ini`, its own files read over the game folder,
+    /// and Ares when the install carries the extension. Its own rules and
+    /// archives stay where they are, so `title` reads the folder's name.
+    pub fn foreign_install(dir: &Path, requires_ares: bool) -> Self {
+        Self {
+            name: dir
+                .file_name()
+                .and_then(|name| name.to_str())
+                .map(str::to_owned),
+            requires_ares,
+            ..Self::default()
+        }
+    }
+
     /// A metadata-only manifest inherits the host's existing INI choice.
     /// Declaring [Files] selects its own complete stock-based set instead.
     pub fn resources(&self, base: &IniRootConfig) -> ResourceConfig {
@@ -254,6 +269,25 @@ impl ModDefinition {
     }
 }
 
+/// Whether `dir` is a whole game installation rather than a folder of extra
+/// files: it carries the game's own executable, or both the rules and the
+/// media archive the first game data sits in.
+pub fn looks_like_install(dir: &Path) -> bool {
+    let has = |name: &str| {
+        crate::util::case_insensitive_path::find(dir, name)
+            .is_some_and(|path| !file_system::is_dir(&path))
+    };
+    has("gamemd.exe") || (has("ra2md.mix") && has("rulesmd.ini"))
+}
+
+/// Whether an installation carries Ares, which a mod built on it needs: the
+/// extension's DLL or the archive it ships is beside the game.
+pub fn install_requires_ares(dir: &Path) -> bool {
+    ["ares.dll", "ares.mix", "libares.dll"]
+        .into_iter()
+        .any(|name| crate::util::case_insensitive_path::find(dir, name).is_some())
+}
+
 fn stock_files() -> IniRootConfig {
     let stock = IniRoots::default();
     IniRootConfig {
@@ -268,6 +302,31 @@ fn stock_files() -> IniRootConfig {
 #[cfg(all(test, tests_assets))]
 mod tests {
     use super::*;
+
+    /// A folder that is a whole game install is told apart from a folder of
+    /// extra files, and the install's Ares is what the mod then needs.
+    #[test]
+    fn a_whole_install_is_recognised_and_keeps_its_own_ares() {
+        let root = std::env::temp_dir().join(format!("vera20k-install-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mod_dir = root.join("Mental Omega");
+        std::fs::create_dir_all(&mod_dir).unwrap();
+        assert!(!looks_like_install(&mod_dir), "an empty folder is not an install");
+        std::fs::write(mod_dir.join("rulesmd.ini"), b"[General]\n").unwrap();
+        assert!(!looks_like_install(&mod_dir), "rules alone are not an install");
+        std::fs::write(mod_dir.join("ra2md.mix"), b"").unwrap();
+        assert!(looks_like_install(&mod_dir));
+        assert!(!install_requires_ares(&mod_dir));
+        std::fs::write(mod_dir.join("ares.dll"), b"").unwrap();
+        assert!(install_requires_ares(&mod_dir));
+        let base = IniRootConfig::default();
+        let definition = ModDefinition::foreign_install(&mod_dir, install_requires_ares(&mod_dir));
+        assert_eq!(definition.title("ignored"), "Mental Omega");
+        let resources = definition.resources(&base);
+        assert!(resources.requires_ares, "the install's Ares is required");
+        assert!(resources.ini.rules.is_none(), "the install keeps the host's roots");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn unsupported_required_extensions_are_refused() {

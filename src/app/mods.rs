@@ -142,7 +142,7 @@ pub fn take_switch(args: Vec<OsString>) -> Result<(Option<ModSwitch>, Vec<OsStri
         let found = if arg == USE_SWITCH {
             let folder = args
                 .next()
-                .context("--mod needs the name of a folder in Mods")?
+                .context("--mod needs a folder name in Mods or an absolute folder path")?
                 .into_string()
                 .map_err(|_| anyhow::anyhow!("the --mod folder's name is not Unicode text"))?;
             ModSwitch::Use(folder)
@@ -335,7 +335,19 @@ use crate::util::version::version_serves;
 /// spelling and its path. A name that is not one plain folder name (empty, a
 /// path, `..`) names nothing.
 fn find_folder(mods_dir: &Path, name: &str) -> Option<(String, PathBuf)> {
-    let mut components = Path::new(name).components();
+    // An absolute folder is a whole installation the player points at, such
+    // as a pre-built Mental Omega: it keeps its own name and is read as it
+    // stands, never joined under `Mods`.
+    let path = Path::new(name);
+    if path.is_absolute() {
+        let dir = path.to_owned();
+        if !file_system::is_dir(&dir) {
+            return None;
+        }
+        let folder = dir.file_name()?.to_str()?.to_owned();
+        return Some((folder, dir));
+    }
+    let mut components = path.components();
     let plain = matches!(components.next(), Some(std::path::Component::Normal(_)))
         && components.next().is_none()
         && !name.contains(['/', '\\']);
@@ -380,7 +392,21 @@ fn resolve(
             format!("Could not load mod {folder}: {error}\n\nThis start uses the original game.")
         })?,
     };
+    let path = dir.path().to_owned();
     let info = ModDefinition::read(&dir)?;
+    // A whole installation the player points at carries no `mod.ini`: its
+    // files stand in for the game's own, and Ares comes with it when the
+    // install ships the extension.
+    let info = if crate::util::case_insensitive_path::find(&path, "mod.ini").is_none()
+        && crate::assets::mod_definition::looks_like_install(&path)
+    {
+        ModDefinition::foreign_install(
+            &path,
+            crate::assets::mod_definition::install_requires_ares(&path),
+        )
+    } else {
+        info
+    };
     let title = info.title(&folder);
     let version = env!("CARGO_PKG_VERSION");
     if let Some(needs) = info
