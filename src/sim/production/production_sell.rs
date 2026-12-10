@@ -546,8 +546,7 @@ impl SellBackGates {
 /// sale (`UpdateRepairAndPower`, `0x0045080D` -> `0x00450813`). Nothing is
 /// left for an object that is not a building, which Sell_Back refuses
 /// before its effects.
-#[allow(clippy::too_many_arguments)]
-pub fn leave_sell_back(
+pub(crate) fn leave_sell_back(
     entities: &EntityStore,
     call_follow_ups: &mut crate::sim::world::CallFollowUps,
     interner: &StringInterner,
@@ -1144,7 +1143,7 @@ pub(crate) fn sell_stage_one(
             // Ares 3.0 BuildingClass_Mi_Selling_Crew (1005C530, hook
             // 0x44A8A2): the building remembers that its survivors are out
             // (NoSurvivor), so its death during the pack-up spawns none.
-            if rules.ares_form() {
+            if rules.marks_sold_building_survivors_out() {
                 building.building.no_survivor.mark();
             }
             building.begin_building_pack_up_stage_two(stage, &mut status, now);

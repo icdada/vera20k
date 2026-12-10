@@ -100,7 +100,7 @@ fn award_kill_experience(
         // NPATCH (#2982, NPExt changelog item 66): FireAt already advanced the
         // index past the shooter, so stock pays the NEXT one in line. The
         // shooter is the rotation slot one step back.
-        let occupant = if rules.npatch_fixes() {
+        let occupant = if rules.credits_garrison_shooter() {
             combat_weapon::garrison_shooter_id(killer, killer_type)
         } else {
             combat_weapon::firing_occupant_id(killer, killer_type)
@@ -569,7 +569,7 @@ impl crate::sim::world::Simulation {
     /// crush, a Temporal erase, a crash's live prefix, a passenger or slave
     /// dying inside, a Magnetron drop, a warp sink) or a callback that
     /// leaves the victim alive; the receiver's kill takes
-    /// [`Self::record_the_kill_by_warhead`] and a sale passes it as well,
+    /// `Self::record_the_kill_by_warhead` and a sale passes it as well,
     /// as a sale is no death. A terminal one first raises the Wasm module
     /// `FatalDamage` (RFC 0001 appendix 4.3) on a victim that still has
     /// Strength: `value` that Strength, `id` −1, `other` the killer.
@@ -596,8 +596,7 @@ impl crate::sim::world::Simulation {
     /// [`Self::record_the_kill`] from a kill path that knows the lethal
     /// warhead (its warhead ID, RFC 0001 appendix 8.1), which only the Wasm
     /// module `Killed` record reads; −1 for none.
-    #[doc(hidden)]
-    pub fn record_the_kill_by_warhead(
+    pub(crate) fn record_the_kill_by_warhead(
         &mut self,
         victim_id: u64,
         source: KillSource,

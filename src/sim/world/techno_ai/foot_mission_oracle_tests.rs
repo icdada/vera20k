@@ -352,7 +352,7 @@ fn assert_weapon_reader_projection(rules: &RuleSet, expected: &Value, family: &s
         );
         assert_eq!(
             std::array::from_fn::<_, 3, _>(|mode| {
-                threat_range_leptons(object, mode as i32, ranges)
+                threat_range_leptons(object, mode as i32, ranges[0].max(ranges[1]), None)
             }),
             xyz(&control["threat_range_leptons"]),
             "{}: original707E60 modes0/1/2",
@@ -1353,7 +1353,7 @@ fn original_ground_fireup_stage_uses_absolute_native_frames() {
                 &fixture.sim.house_alliances,
                 &mut fixture.sim.lifecycle_test_events,
                 &mut fixture.sim.sound_events,
-                &fixture.sim.team_script_vm,
+                &*fixture.sim.team_script_vm,
                 &fixture.sim.houses,
                 fixture.sim.map.zone_grid.as_ref(),
                 &fixture.sim.map.path_grid,
@@ -1508,7 +1508,7 @@ fn dying_infantry_visits_shared_native_clock() {
         &fixture.sim.house_alliances,
         &mut fixture.sim.lifecycle_test_events,
         &mut fixture.sim.sound_events,
-        &fixture.sim.team_script_vm,
+        &*fixture.sim.team_script_vm,
         &fixture.sim.houses,
         fixture.sim.map.zone_grid.as_ref(),
         &fixture.sim.map.path_grid,
@@ -1646,7 +1646,7 @@ fn original_do_action_restart_preserves_independent_stage_fields() {
             &fixture.sim.house_alliances,
             &mut fixture.sim.lifecycle_test_events,
             &mut fixture.sim.sound_events,
-            &fixture.sim.team_script_vm,
+            &*fixture.sim.team_script_vm,
             &fixture.sim.houses,
             fixture.sim.map.zone_grid.as_ref(),
             &fixture.sim.map.path_grid,

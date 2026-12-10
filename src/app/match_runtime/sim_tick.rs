@@ -10,6 +10,7 @@
 use crate::util::time::Instant;
 use std::path::Path;
 
+use super::movie_owns_the_audio_pump;
 use crate::app::AppState;
 use crate::app::PlatformState;
 use crate::app::audio_runtime::AppAudioRuntime;
@@ -1146,7 +1147,7 @@ pub(crate) fn pump_audio_service<R>(
     // `Play_Movie @ 0x005BED40`'s Bink loop (`0x00432C70`) never reaches
     // `Network_ServiceLoop`, so a full-screen movie runs no pump: Theme AI
     // does not move on past the held song, and only the outputs run.
-    if movie_player.is_playing() {
+    if movie_owns_the_audio_pump(movie_player.is_playing(), &frontend.screen) {
         service_audio_outputs(&frontend.screen, match_state, audio, now_ms);
         return;
     }
@@ -2256,11 +2257,15 @@ fn after_simulation_pass<R>(
         shell_rules,
         sidebar_visits,
     );
+    let left_sw_active = !platform.capture.map_picture()
+        && !platform.capture.running()
+        && settings.effective_left_sw_bar();
     crate::app::presentation::sidebar_gadgets::update_sidebar_gadget_state(
         match_state,
         rules_source,
         shell_rules,
         sidebar_visits,
+        left_sw_active,
     );
     // Every unlocked pass republishes the complete sidebar projection,
     // including the retained House power pair the tooltip driver reads.

@@ -275,6 +275,7 @@ pub(crate) fn install_world_presentation(
         .sidebar_projection
         .model
         .reset_sw_sidebar();
+    match_state.match_presentation.left_sw_bar.reset();
     match_state.match_presentation.outcome_banner_side_art = assets.outcome_banner_side_art;
     resolve_status_texts(match_state, rules_source, shell_rules, strings);
     match_state.match_presentation.end_game_banner = assets.end_game_banner;
@@ -361,7 +362,6 @@ pub(crate) fn install_world_presentation(
     ));
     // Phobos placement preview strips embed the active theater's palette and
     // the local house colour; a map load invalidates them.
-    #[cfg(feature = "phobos")]
     match_state
         .match_presentation
         .placement_preview_art
@@ -920,6 +920,7 @@ pub(crate) fn apply_map_load_result(state: &mut AppState, result: init::MapLoadR
     );
     state.match_state.input.reset_targeting_for_new_world();
     state.match_state.match_presentation.active_sidebar_tab = SidebarTab::default_active_tab();
+    state.match_state.match_presentation.per_factory_bar.reset();
     // The match's chrome: the sidebar's and the command bar's nodes, which
     // take their clicks and draw them, until the match ends.
     crate::app::input::chrome_input::build_for_match(&mut state.match_state.match_presentation);
@@ -1209,6 +1210,9 @@ pub(crate) fn apply_map_load_result(state: &mut AppState, result: init::MapLoadR
                     .mark_gameplay_scenario_return_pending();
             }
             log::info!("Transitioned to InGame after scenario installation");
+            // A dashboard launch waits here, at the match's first frame, until
+            // the dashboard asks it to start (`app::match_hold`).
+            crate::app::match_hold::arm(state);
         }
         Err(err) => {
             state.match_state.startup.clear();
